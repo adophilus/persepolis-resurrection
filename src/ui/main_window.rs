@@ -1,0 +1,381 @@
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, KeyDownEvent, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+};
+
+use crate::rpc::{Aria2Client, ProgressSnapshot};
+use crate::rpc::types::JobState;
+
+// ── Actions ──────────────────────────────────────────────────────────────────
+
+actions!(persepolis, [SubmitUrl, BackspaceChar, Quit]);
+
+// ── Colour palette ───────────────────────────────────────────────────────────
+
+const BG: u32 = 0x1E1E2E; // dark base
+const SURFACE: u32 = 0x2A2A3E;
+const ACCENT: u32 = 0x89B4FA; // blue
+const SUCCESS: u32 = 0xA6E3A1; // green
+const ERROR: u32 = 0xF38BA8; // red
+const TEXT: u32 = 0xCDD6F4;
+const SUBTEXT: u32 = 0x6C7086;
+const BORDER: u32 = 0x45475A;
+
+// ── MainWindow ───────────────────────────────────────────────────────────────
+
+pub struct MainWindow {
+    client: Aria2Client,
+    url_input: String,
+    focus: FocusHandle,
+    /// Cached snapshot list, refreshed every poll tick.
+    downloads: Vec<ProgressSnapshot>,
+}
+
+impl Focusable for MainWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl MainWindow {
+    pub fn new(client: Aria2Client, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+
+        // Poll aria2 progress every 500ms and trigger a UI redraw.
+        {
+            let client = client.clone();
+            cx.spawn(async move |view, cx| {
+                loop {
+                    // Use gpui's smol-based timer, not tokio's.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let snapshots = client.current_snapshots();
+                    let result = view.update(cx, |this, cx| {
+                        this.downloads = snapshots;
+                        cx.notify();
+                    });
+                    if result.is_err() {
+                        // View dropped – window closed.
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        Self {
+            client,
+            url_input: String::new(),
+            focus,
+            downloads: Vec::new(),
+        }
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let url_input = self.url_input.clone();
+        let downloads = self.downloads.clone();
+        let focus = self.focus.clone();
+
+        div()
+            .id("root")
+            .key_context("persepolis")
+            .track_focus(&focus)
+            .on_action(cx.listener(|this, _: &SubmitUrl, _window, _cx| {
+                let url = this.url_input.trim().to_string();
+                if !url.is_empty() {
+                    this.client.add_uri(url);
+                    this.url_input.clear();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &BackspaceChar, _window, _cx| {
+                this.url_input.pop();
+            }))
+            .on_action(cx.listener(|_this, _: &Quit, _window, cx| {
+                cx.quit();
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, _cx| {
+                // Capture printable characters into the URL input.
+                let key = &event.keystroke.key;
+                // Single visible character – append to buffer.
+                // (Arrow/ctrl/alt keys have multi-char names like "left", "ctrl".)
+                if key.chars().count() == 1 && !event.keystroke.modifiers.control {
+                    if let Some(ch) = key.chars().next() {
+                        if !ch.is_control() {
+                            this.url_input.push(ch);
+                        }
+                    }
+                }
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .p_4()
+            .gap_4()
+            // ── Header ──
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(ACCENT))
+                            .child("Persepolis"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(SUBTEXT))
+                            .child("Download Manager"),
+                    ),
+            )
+            // ── URL input bar ──
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(40.0))
+                            .px_3()
+                            .py_2()
+                            .bg(rgb(SURFACE))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded_md()
+                            .text_sm()
+                            .text_color(if url_input.is_empty() {
+                                rgb(SUBTEXT)
+                            } else {
+                                rgb(TEXT)
+                            })
+                            .child(if url_input.is_empty() {
+                                SharedString::from("Paste or type a URL, then press Enter…")
+                            } else {
+                                SharedString::from(url_input.clone())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("add-btn")
+                            .h(px(40.0))
+                            .px_4()
+                            .py_2()
+                            .bg(rgb(ACCENT))
+                            .text_color(rgb(BG))
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(cx.listener(|this, _event, _window, _cx| {
+                                let url = this.url_input.trim().to_string();
+                                if !url.is_empty() {
+                                    this.client.add_uri(url);
+                                    this.url_input.clear();
+                                }
+                            }))
+                            .child("Add Download"),
+                    ),
+            )
+            // ── Download list ──
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .flex_1()
+                    .children(if downloads.is_empty() {
+                        vec![div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_1()
+                            .text_color(rgb(SUBTEXT))
+                            .text_sm()
+                            .child("No downloads yet.  Add a URL above.")
+                            .into_any_element()]
+                    } else {
+                        downloads
+                            .into_iter()
+                            .map(|snap| render_job_row(snap).into_any_element())
+                            .collect()
+                    }),
+            )
+            // ── Status bar ──
+            .child(
+                div()
+                    .h(px(1.0))
+                    .bg(rgb(BORDER)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(SUBTEXT))
+                    .child("ctrl-q to quit · Enter to start download"),
+            )
+    }
+}
+
+// ── Job row ──────────────────────────────────────────────────────────────────
+
+fn render_job_row(snap: ProgressSnapshot) -> impl IntoElement {
+    let pct = (snap.fraction() * 100.0) as u32;
+    let speed = snap.speed_str();
+    let eta = snap
+        .eta_secs()
+        .map(format_eta)
+        .unwrap_or_default();
+
+    let filename: String = snap
+        .filename
+        .rsplit('/')
+        .next()
+        .unwrap_or(&snap.filename)
+        .chars()
+        .take(60)
+        .collect();
+
+    let state_color = match snap.status {
+        JobState::Active => rgb(SUCCESS),
+        JobState::Complete => rgb(ACCENT),
+        JobState::Error => rgb(ERROR),
+        _ => rgb(SUBTEXT),
+    };
+
+    let state_label = snap.status.label();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_3()
+        .bg(rgb(SURFACE))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded_md()
+        // Filename + state badge
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT))
+                        .child(SharedString::from(filename)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(state_color)
+                        .child(state_label),
+                ),
+        )
+        // Progress bar track
+        .child(
+            div()
+                .h(px(6.0))
+                .w_full()
+                .bg(rgb(BORDER))
+                .rounded_full()
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(state_color)
+                        .w(gpui::relative(snap.fraction())),
+                ),
+        )
+        // Stats row
+        .child(
+            div()
+                .flex()
+                .gap_4()
+                .text_xs()
+                .text_color(rgb(SUBTEXT))
+                .child(SharedString::from(format!("{pct}%")))
+                .child(SharedString::from(format!(
+                    "{} / {}",
+                    format_bytes(snap.completed_bytes),
+                    format_bytes(snap.total_bytes)
+                )))
+                .when(!speed.is_empty() && snap.status == JobState::Active, |d| {
+                    d.child(SharedString::from(speed))
+                })
+                .when(!eta.is_empty(), |d| {
+                    d.child(SharedString::from(format!("ETA {eta}")))
+                }),
+        )
+}
+
+// ── Utilities ────────────────────────────────────────────────────────────────
+
+fn format_bytes(b: u64) -> String {
+    const K: u64 = 1024;
+    const M: u64 = K * 1024;
+    const G: u64 = M * 1024;
+    if b == 0 {
+        return "?".to_string();
+    }
+    if b >= G {
+        format!("{:.1} GB", b as f64 / G as f64)
+    } else if b >= M {
+        format!("{:.1} MB", b as f64 / M as f64)
+    } else if b >= K {
+        format!("{:.0} KB", b as f64 / K as f64)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn format_eta(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+// ── Window opener ─────────────────────────────────────────────────────────────
+
+pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle<MainWindow> {
+    // Register key bindings at the application level.
+    cx.bind_keys([
+        KeyBinding::new("enter", SubmitUrl, Some("persepolis")),
+        KeyBinding::new("backspace", BackspaceChar, Some("persepolis")),
+        KeyBinding::new("ctrl-q", Quit, Some("persepolis")),
+    ]);
+
+    let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(SharedString::from("Persepolis")),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        },
+        |_window, cx| cx.new(|cx| MainWindow::new(client, cx)),
+    )
+    .expect("failed to open main window")
+}

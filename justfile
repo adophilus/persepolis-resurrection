@@ -2,17 +2,17 @@ default:
   @just --list
 
 build:
-  cargo build
+  nix develop -c cargo build
 
 run:
-  cargo run
+  nix develop -c cargo run
 
 check:
-  cargo fmt --all -- --check
-  cargo clippy --all-targets -- -D warnings
+  nix develop -c cargo fmt --all -- --check
+  nix develop -c cargo clippy --all-targets -- -D warnings
 
 fmt:
-  cargo fmt --all
+  nix develop -c cargo fmt --all
 
 test:
-  cargo test
+  nix develop -c cargo test

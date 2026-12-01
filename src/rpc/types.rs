@@ -1,0 +1,183 @@
+use serde::{Deserialize, Serialize};
+
+/// aria2 global identifier for a download job (a hex string like "2089b05ebe9222b0").
+pub type JobGid = String;
+
+/// Point-in-time snapshot of one download's state, polled from aria2.
+/// Never stored cumulatively – the UI always gets the latest snapshot only,
+/// preventing the OOM class described in Persepolis issue #1130.
+#[derive(Debug, Clone)]
+pub struct ProgressSnapshot {
+    pub gid: JobGid,
+    pub status: JobState,
+    pub filename: String,
+    pub total_bytes: u64,
+    pub completed_bytes: u64,
+    pub download_speed: u64, // bytes/sec
+    #[allow(dead_code)]
+    pub connections: u32,
+}
+
+impl ProgressSnapshot {
+    /// Progress as a fraction 0.0–1.0, or 0 if total is unknown.
+    pub fn fraction(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            self.completed_bytes as f32 / self.total_bytes as f32
+        }
+    }
+
+    /// Human-readable speed string, e.g. "1.4 MB/s".
+    pub fn speed_str(&self) -> String {
+        format_bytes_per_sec(self.download_speed)
+    }
+
+    /// Estimated seconds remaining, None if speed is 0 or size unknown.
+    pub fn eta_secs(&self) -> Option<u64> {
+        if self.download_speed == 0 || self.total_bytes == 0 {
+            return None;
+        }
+        let remaining = self.total_bytes.saturating_sub(self.completed_bytes);
+        Some(remaining / self.download_speed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobState {
+    Active,
+    Waiting,
+    Paused,
+    Error,
+    Complete,
+    Removed,
+}
+
+impl JobState {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "active" => Self::Active,
+            "waiting" => Self::Waiting,
+            "paused" => Self::Paused,
+            "error" => Self::Error,
+            "complete" => Self::Complete,
+            "removed" => Self::Removed,
+            _ => Self::Waiting,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Active => "Downloading",
+            Self::Waiting => "Queued",
+            Self::Paused => "Paused",
+            Self::Error => "Error",
+            Self::Complete => "Complete",
+            Self::Removed => "Removed",
+        }
+    }
+}
+
+// Re-export a short alias used by the UI module.
+#[allow(dead_code)]
+pub type JobStatus = ProgressSnapshot;
+
+// ── JSON-RPC wire types ──────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct JsonRpcRequest<P: Serialize> {
+    pub jsonrpc: &'static str,
+    pub id: String,
+    pub method: String,
+    pub params: P,
+}
+
+impl<P: Serialize> JsonRpcRequest<P> {
+    pub fn new(method: impl Into<String>, params: P) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id: uuid::Uuid::new_v4().to_string(),
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JsonRpcResponse {
+    #[allow(dead_code)]
+    pub id: Option<String>,
+    pub result: Option<serde_json::Value>,
+    pub error: Option<serde_json::Value>,
+}
+
+/// aria2.tellStatus response (partial – only fields we need)
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Aria2StatusResult {
+    pub gid: String,
+    pub status: String,
+    pub total_length: String,
+    pub completed_length: String,
+    pub download_speed: String,
+    #[allow(dead_code)]
+    pub num_pieces: Option<String>,
+    pub connections: String,
+    pub files: Vec<Aria2FileInfo>,
+    #[allow(dead_code)]
+    pub error_message: Option<String>,
+}
+
+impl Aria2StatusResult {
+    pub fn into_snapshot(self) -> ProgressSnapshot {
+        let filename = self
+            .files
+            .first()
+            .and_then(|f| {
+                if f.path.is_empty() {
+                    f.uris.first().map(|u| u.uri.clone())
+                } else {
+                    Some(f.path.clone())
+                }
+            })
+            .unwrap_or_default();
+
+        ProgressSnapshot {
+            gid: self.gid,
+            status: JobState::from_str(&self.status),
+            filename,
+            total_bytes: self.total_length.parse().unwrap_or(0),
+            completed_bytes: self.completed_length.parse().unwrap_or(0),
+            download_speed: self.download_speed.parse().unwrap_or(0),
+            connections: self.connections.parse().unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Aria2FileInfo {
+    pub path: String,
+    pub uris: Vec<Aria2UriInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Aria2UriInfo {
+    pub uri: String,
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+fn format_bytes_per_sec(bps: u64) -> String {
+    const K: u64 = 1024;
+    const M: u64 = K * 1024;
+    const G: u64 = M * 1024;
+    if bps >= G {
+        format!("{:.1} GB/s", bps as f64 / G as f64)
+    } else if bps >= M {
+        format!("{:.1} MB/s", bps as f64 / M as f64)
+    } else if bps >= K {
+        format!("{:.1} KB/s", bps as f64 / K as f64)
+    } else {
+        format!("{} B/s", bps)
+    }
+}

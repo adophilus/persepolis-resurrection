@@ -77,9 +77,43 @@
               yt-dlp
             ];
 
+            # gpui X11/Wayland system dependencies (build inputs make headers + libs available)
+            buildInputs = with pkgs; [
+              xorg.libxcb
+              xorg.libX11
+              xorg.libXcursor
+              xorg.libXrandr
+              xorg.libXi
+              xorg.libXinerama
+              libxkbcommon
+              wayland
+              vulkan-loader
+              mesa
+              libGL
+              openssl
+            ];
+
+            nativeBuildInputs = with pkgs; [
+              pkg-config
+            ];
+
             env = {
               # Required by rust-analyzer
               RUST_SRC_PATH = "${pkgs.rustToolchain}/lib/rustlib/src/rust/library";
+              # Help the dynamic linker find GPU/X11 libs at runtime
+              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+                pkgs.xorg.libxcb
+                pkgs.xorg.libX11
+                pkgs.xorg.libXcursor
+                pkgs.xorg.libXrandr
+                pkgs.xorg.libXi
+                pkgs.xorg.libXinerama
+                pkgs.libxkbcommon
+                pkgs.wayland
+                pkgs.vulkan-loader
+                pkgs.mesa
+                pkgs.libGL
+              ];
             };
           };
         }
