@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "name": "rust-checks-on-edit",
+  "version": "1",
+  "triggers": [
+    {
+      "type": "file_edit",
+      "globPattern": "src/**/*.rs"
+    }
+  ],
+  "instructions": "Run `just check`. If cargo fmt or cargo clippy report problems in the files you just edited, fix them before finishing the task. Do not reformat unrelated files."
+}
