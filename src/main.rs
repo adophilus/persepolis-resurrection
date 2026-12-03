@@ -1,11 +1,7 @@
 mod rpc;
 mod ui;
 
-use std::{
-    process::Stdio,
-    sync::Arc,
-    time::Duration,
-};
+use std::{process::Stdio, sync::Arc, time::Duration};
 
 use gpui::Application;
 use rpc::Aria2Client;

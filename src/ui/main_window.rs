@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, KeyDownEvent, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    actions, div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
 };
 
-use crate::rpc::{Aria2Client, ProgressSnapshot};
 use crate::rpc::types::JobState;
+use crate::rpc::{Aria2Client, ProgressSnapshot};
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
@@ -215,11 +215,7 @@ impl Render for MainWindow {
                     }),
             )
             // ── Status bar ──
-            .child(
-                div()
-                    .h(px(1.0))
-                    .bg(rgb(BORDER)),
-            )
+            .child(div().h(px(1.0)).bg(rgb(BORDER)))
             .child(
                 div()
                     .text_xs()
@@ -234,10 +230,7 @@ impl Render for MainWindow {
 fn render_job_row(snap: ProgressSnapshot) -> impl IntoElement {
     let pct = (snap.fraction() * 100.0) as u32;
     let speed = snap.speed_str();
-    let eta = snap
-        .eta_secs()
-        .map(format_eta)
-        .unwrap_or_default();
+    let eta = snap.eta_secs().map(format_eta).unwrap_or_default();
 
     let filename: String = snap
         .filename
