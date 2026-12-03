@@ -4,6 +4,7 @@
 /// and sends commands through `Aria2Client`.
 pub mod client;
 pub mod types;
+pub mod ytdlp;
 
 pub use client::Aria2Client;
 pub use types::ProgressSnapshot;

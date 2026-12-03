@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
@@ -9,7 +13,11 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     persistence::DownloadRegistry,
-    rpc::types::{Aria2StatusResult, JobGid, JsonRpcRequest, JsonRpcResponse, ProgressSnapshot},
+    rpc::types::{
+        Aria2StatusResult, JobGid, JobState, JsonRpcRequest, JsonRpcResponse, ProgressSnapshot,
+        ScheduleWindow,
+    },
+    rpc::ytdlp,
 };
 
 /// Commands the UI sends to the background worker.
@@ -19,6 +27,7 @@ pub enum Aria2Command {
     Pause { gid: JobGid },
     Resume { gid: JobGid },
     Remove { gid: JobGid },
+    SetSchedule { sched: Option<ScheduleWindow> },
 }
 
 /// A poll-driven client that keeps a snapshot table in shared memory so the UI
@@ -30,7 +39,6 @@ pub struct Aria2Client {
     /// Latest known snapshot for each GID.  UI reads this directly.
     pub snapshots: Arc<RwLock<HashMap<JobGid, ProgressSnapshot>>>,
     /// Shared download registry for persistence.
-    #[allow(dead_code)]
     registry: Arc<Mutex<DownloadRegistry>>,
 }
 
@@ -49,6 +57,7 @@ impl Aria2Client {
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<Aria2Command>(64);
+        let cmd_tx_bg = cmd_tx.clone();
         let snapshots: Arc<RwLock<HashMap<JobGid, ProgressSnapshot>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let snapshots_bg = Arc::clone(&snapshots);
@@ -57,6 +66,10 @@ impl Aria2Client {
         // Background task: drives the WebSocket and polls aria2 every second.
         tokio::spawn(async move {
             let mut poll_interval = tokio::time::interval(Duration::from_millis(1000));
+            let mut schedule_interval = tokio::time::interval(Duration::from_secs(5));
+            // Jobs we paused because of the schedule window – the only ones we
+            // may auto-resume, so user-paused jobs stay paused (spec 001 M3).
+            let mut auto_paused: HashSet<JobGid> = HashSet::new();
 
             loop {
                 tokio::select! {
@@ -64,21 +77,51 @@ impl Aria2Client {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             Aria2Command::AddUri { url } => {
-                                // Record the URL immediately so it appears in the
-                                // registry even before aria2 acknowledges the GID.
-                                {
-                                    let mut reg = registry_bg.lock();
-                                    reg.upsert(url.clone(), None, "waiting".into());
-                                    reg.save();
-                                }
-                                let req = JsonRpcRequest::new(
-                                    "aria2.addUri",
-                                    json!([[url], {"auto-file-renaming": "false"}]),
-                                );
-                                let msg = serde_json::to_string(&req).unwrap();
-                                debug!("→ aria2.addUri {url}");
-                                if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
-                                    error!("WS send error: {e}");
+                                // Video page URLs need yt-dlp resolution first
+                                // (spec 001 M3): resolve in the background, then
+                                // re-enter this arm with the direct media URL.
+                                if ytdlp::is_video_url(&url) {
+                                    info!("Video URL – resolving with yt-dlp: {url}");
+                                    let tx = cmd_tx_bg.clone();
+                                    let registry_res = Arc::clone(&registry_bg);
+                                    tokio::spawn(async move {
+                                        let resolved = match ytdlp::resolve_direct_urls(&url).await {
+                                            Ok(uris) if !uris.is_empty() => uris[0].clone(),
+                                            Ok(_) => {
+                                                warn!("yt-dlp returned no URLs; using page URL");
+                                                url.clone()
+                                            }
+                                            Err(e) => {
+                                                warn!("yt-dlp failed ({e}); using page URL");
+                                                url.clone()
+                                            }
+                                        };
+                                        {
+                                            let mut reg = registry_res.lock();
+                                            reg.upsert(resolved.clone(), None, "waiting".into());
+                                            reg.save();
+                                        }
+                                        if tx.send(Aria2Command::AddUri { url: resolved }).await.is_err() {
+                                            error!("Command channel closed during yt-dlp resolution");
+                                        }
+                                    });
+                                } else {
+                                    // Record the URL immediately so it appears in the
+                                    // registry even before aria2 acknowledges the GID.
+                                    {
+                                        let mut reg = registry_bg.lock();
+                                        reg.upsert(url.clone(), None, "waiting".into());
+                                        reg.save();
+                                    }
+                                    let req = JsonRpcRequest::new(
+                                        "aria2.addUri",
+                                        json!([[url], {"auto-file-renaming": "false"}]),
+                                    );
+                                    let msg = serde_json::to_string(&req).unwrap();
+                                    debug!("→ aria2.addUri {url}");
+                                    if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
+                                        error!("WS send error: {e}");
+                                    }
                                 }
                             }
                             Aria2Command::Pause { gid } => {
@@ -105,6 +148,16 @@ impl Aria2Client {
                                     error!("WS send error: {e}");
                                 }
                             }
+                            Aria2Command::SetSchedule { sched } => {
+                                let mut reg = registry_bg.lock();
+                                let label = sched
+                                    .as_ref()
+                                    .map(|s| s.label())
+                                    .unwrap_or_else(|| "off".into());
+                                info!("Schedule set: {label}");
+                                reg.schedule = sched;
+                                reg.save();
+                            }
                         }
                     }
 
@@ -130,6 +183,39 @@ impl Aria2Client {
                                 error!("WS poll send error: {e}");
                                 break;
                             }
+                        }
+                    }
+
+                    // Schedule enforcement: pause active jobs outside the window,
+                    // resume only jobs we auto-paused (never user-paused ones).
+                    _ = schedule_interval.tick() => {
+                        let sched = registry_bg.lock().schedule.clone();
+                        match sched.filter(|s| s.enabled) {
+                            Some(s) if s.contains_now() => {
+                                for gid in auto_paused.drain() {
+                                    debug!("schedule: resuming {gid} (window open)");
+                                    let req = JsonRpcRequest::new("aria2.unpause", json!([gid]));
+                                    let msg = serde_json::to_string(&req).unwrap();
+                                    let _ = ws_tx.send(Message::Text(msg.into())).await;
+                                }
+                            }
+                            Some(s) => {
+                                let active: Vec<JobGid> = snapshots_bg
+                                    .read()
+                                    .values()
+                                    .filter(|snap| snap.status == JobState::Active)
+                                    .map(|snap| snap.gid.clone())
+                                    .collect();
+                                for gid in active {
+                                    if auto_paused.insert(gid.clone()) {
+                                        debug!("schedule: pausing {gid} (outside {}–{})", s.start, s.end);
+                                        let req = JsonRpcRequest::new("aria2.pause", json!([gid]));
+                                        let msg = serde_json::to_string(&req).unwrap();
+                                        let _ = ws_tx.send(Message::Text(msg.into())).await;
+                                    }
+                                }
+                            }
+                            None => auto_paused.clear(),
                         }
                     }
 
@@ -208,6 +294,22 @@ impl Aria2Client {
     /// replaced atomically on each poll, never grown unboundedly.
     pub fn current_snapshots(&self) -> Vec<ProgressSnapshot> {
         self.snapshots.read().values().cloned().collect()
+    }
+
+    /// Current persisted schedule, if any.
+    pub fn schedule(&self) -> Option<ScheduleWindow> {
+        self.registry.lock().schedule.clone()
+    }
+
+    /// Replace the schedule (None clears it).  Persisted by the background task.
+    pub fn set_schedule(&self, sched: Option<ScheduleWindow>) {
+        if self
+            .tx
+            .try_send(Aria2Command::SetSchedule { sched })
+            .is_err()
+        {
+            error!("Command channel full – set_schedule dropped");
+        }
     }
 
     // ── private ──────────────────────────────────────────────────────────────

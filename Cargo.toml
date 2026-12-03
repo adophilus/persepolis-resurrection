@@ -31,6 +31,10 @@ parking_lot = "0.12"
 dirs-next = "2"
 # anyhow for easy error propagation
 anyhow = "1"
+# schedule windows (M3)
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# URL host parsing for video-site detection (M3)
+url = "2"
 
 [profile.dev]
 opt-level = 1

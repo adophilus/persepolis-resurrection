@@ -6,8 +6,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
 };
 
-use crate::rpc::types::JobState;
+use crate::rpc::types::{JobState, ScheduleWindow};
 use crate::rpc::{Aria2Client, ProgressSnapshot};
+use crate::ui::schedule_panel::{render_schedule_panel, ScheduleUiState};
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
@@ -15,23 +16,25 @@ actions!(persepolis, [SubmitUrl, BackspaceChar, Quit]);
 
 // ── Colour palette ───────────────────────────────────────────────────────────
 
-const BG: u32 = 0x1E1E2E; // dark base
-const SURFACE: u32 = 0x2A2A3E;
-const ACCENT: u32 = 0x89B4FA; // blue
-const SUCCESS: u32 = 0xA6E3A1; // green
-const ERROR: u32 = 0xF38BA8; // red
-const TEXT: u32 = 0xCDD6F4;
-const SUBTEXT: u32 = 0x6C7086;
-const BORDER: u32 = 0x45475A;
+pub(crate) const BG: u32 = 0x1E1E2E; // dark base
+pub(crate) const SURFACE: u32 = 0x2A2A3E;
+pub(crate) const ACCENT: u32 = 0x89B4FA; // blue
+pub(crate) const SUCCESS: u32 = 0xA6E3A1; // green
+pub(crate) const ERROR: u32 = 0xF38BA8; // red
+pub(crate) const TEXT: u32 = 0xCDD6F4;
+pub(crate) const SUBTEXT: u32 = 0x6C7086;
+pub(crate) const BORDER: u32 = 0x45475A;
 
 // ── MainWindow ───────────────────────────────────────────────────────────────
 
 pub struct MainWindow {
-    client: Aria2Client,
+    pub(crate) client: Aria2Client,
     url_input: String,
     focus: FocusHandle,
     /// Cached snapshot list, refreshed every poll tick.
     downloads: Vec<ProgressSnapshot>,
+    /// Schedule panel edit state (spec 001 M3).
+    pub(crate) sched_state: ScheduleUiState,
 }
 
 impl Focusable for MainWindow {
@@ -67,11 +70,22 @@ impl MainWindow {
             .detach();
         }
 
+        // Seed the schedule fields from the persisted window, if any.
+        let (sched_start, sched_end) = client
+            .schedule()
+            .map(|s| (s.start, s.end))
+            .unwrap_or_else(|| ("22:00".to_string(), "06:00".to_string()));
+
         Self {
             client,
             url_input: String::new(),
             focus,
             downloads: Vec::new(),
+            sched_state: ScheduleUiState {
+                start: sched_start,
+                end: sched_end,
+                focused: None,
+            },
         }
     }
 }
@@ -87,6 +101,22 @@ impl Render for MainWindow {
             .key_context("persepolis")
             .track_focus(&focus)
             .on_action(cx.listener(|this, _: &SubmitUrl, _window, _cx| {
+                // Enter in a schedule field applies the window instead of adding.
+                if this.sched_state.focused.is_some() {
+                    let start = this.sched_state.start.trim().to_string();
+                    let end = this.sched_state.end.trim().to_string();
+                    if ScheduleWindow::parse_hhmm(&start).is_some()
+                        && ScheduleWindow::parse_hhmm(&end).is_some()
+                    {
+                        this.client.set_schedule(Some(ScheduleWindow {
+                            enabled: true,
+                            start,
+                            end,
+                        }));
+                    }
+                    this.sched_state.focused = None;
+                    return;
+                }
                 let url = this.url_input.trim().to_string();
                 if !url.is_empty() {
                     this.client.add_uri(url);
@@ -94,7 +124,11 @@ impl Render for MainWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &BackspaceChar, _window, _cx| {
-                this.url_input.pop();
+                if this.sched_state.focused.is_some() {
+                    this.sched_state.pop_char();
+                } else {
+                    this.url_input.pop();
+                }
             }))
             .on_action(cx.listener(|_this, _: &Quit, _window, cx| {
                 cx.quit();
@@ -107,7 +141,11 @@ impl Render for MainWindow {
                 if key.chars().count() == 1 && !event.keystroke.modifiers.control {
                     if let Some(ch) = key.chars().next() {
                         if !ch.is_control() {
-                            this.url_input.push(ch);
+                            if this.sched_state.focused.is_some() {
+                                this.sched_state.push_char(ch);
+                            } else {
+                                this.url_input.push(ch);
+                            }
                         }
                     }
                 }
@@ -190,6 +228,8 @@ impl Render for MainWindow {
                             .child("Add Download"),
                     ),
             )
+            // Schedule panel (spec 001 M3)
+            .child(render_schedule_panel(&self.client, &self.sched_state, cx))
             // ── Download list ──
             .child(
                 div()

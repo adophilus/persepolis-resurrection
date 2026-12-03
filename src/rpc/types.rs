@@ -1,7 +1,89 @@
+use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 
 /// aria2 global identifier for a download job (a hex string like "2089b05ebe9222b0").
 pub type JobGid = String;
+
+/// A daily download window (Persepolis's signature scheduling feature).
+/// Times are "HH:MM" 24h local.  A window whose start is later than its end
+/// wraps midnight (e.g. 22:00–06:00).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ScheduleWindow {
+    pub enabled: bool,
+    pub start: String,
+    pub end: String,
+}
+
+impl ScheduleWindow {
+    /// Parse an "HH:MM" string.  Returns None for anything else.
+    pub fn parse_hhmm(s: &str) -> Option<NaiveTime> {
+        NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
+    }
+
+    /// Whether the current local time falls inside the window.
+    /// Malformed times mean the window never applies.
+    pub fn contains_now(&self) -> bool {
+        let (Some(start), Some(end)) = (Self::parse_hhmm(&self.start), Self::parse_hhmm(&self.end))
+        else {
+            return false;
+        };
+        let now = chrono::Local::now().naive_local().time();
+        if start <= end {
+            now >= start && now < end
+        } else {
+            // Overnight window: 22:00–06:00 contains 23:00 and 03:00.
+            now >= start || now < end
+        }
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "{}–{}{}",
+            self.start,
+            self.end,
+            if self.enabled { "" } else { " (disabled)" }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hhmm() {
+        assert!(ScheduleWindow::parse_hhmm("22:00").is_some());
+        // chrono's %H is lenient about zero-padding – fine for typed input.
+        assert!(ScheduleWindow::parse_hhmm("0:30").is_some());
+        assert!(ScheduleWindow::parse_hhmm("25:00").is_none());
+        assert!(ScheduleWindow::parse_hhmm("nope").is_none());
+    }
+
+    #[test]
+    fn window_around_now_applies() {
+        let now = chrono::Local::now().naive_local().time();
+        let before = (now - chrono::Duration::minutes(1))
+            .format("%H:%M")
+            .to_string();
+        let after = (now + chrono::Duration::minutes(1))
+            .format("%H:%M")
+            .to_string();
+        let w = ScheduleWindow {
+            enabled: true,
+            start: before,
+            end: after,
+        };
+        assert!(w.contains_now());
+
+        // Malformed window never applies.
+        let bad = ScheduleWindow {
+            enabled: true,
+            start: "nope".into(),
+            end: "06:00".into(),
+        };
+        assert!(!bad.contains_now());
+    }
+}
 
 /// Point-in-time snapshot of one download's state, polled from aria2.
 /// Never stored cumulatively – the UI always gets the latest snapshot only,

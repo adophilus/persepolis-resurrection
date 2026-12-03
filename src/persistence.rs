@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
+use crate::rpc::types::ScheduleWindow;
+
 /// A download record persisted to disk.  Stores the original URL and aria2 GID
 /// so we can re-add the download on restart if it's incomplete.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,6 +18,9 @@ pub struct PersistedJob {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DownloadRegistry {
     pub jobs: Vec<PersistedJob>,
+    /// Global download window, persisted so it survives restarts (M3).
+    #[serde(default)]
+    pub schedule: Option<ScheduleWindow>,
 }
 
 impl DownloadRegistry {
