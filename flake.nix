@@ -100,6 +100,10 @@
             env = {
               # Required by rust-analyzer
               RUST_SRC_PATH = "${pkgs.rustToolchain}/lib/rustlib/src/rust/library";
+            }
+            # GPU/X11 runtime libs are Linux-only (gpui uses native frameworks
+            # on macOS); wayland/mesa refuse darwin during eval.
+            // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
               # Help the dynamic linker find GPU/X11 libs at runtime
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
                 pkgs.xorg.libxcb
