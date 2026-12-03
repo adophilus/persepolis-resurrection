@@ -32,7 +32,8 @@ impl ScheduleUiState {
             Some(ScheduleField::End) => &mut self.end,
             _ => return,
         };
-        let ok = ch.is_ascii_digit() || (ch == ':' && field.len() == 1);
+        // Colon allowed after two digits (position 2), not 1 (review finding #2).
+        let ok = ch.is_ascii_digit() || (ch == ':' && field.len() == 2);
         if ok && field.len() < 5 {
             field.push(ch);
         }

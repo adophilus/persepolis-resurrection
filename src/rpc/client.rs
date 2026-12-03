@@ -168,6 +168,9 @@ impl Aria2Client {
                             Aria2Command::Remove { gid } => {
                                 // Drop the registry row too – no ghost entries on restart.
                                 registry_bg.lock().remove_by_gid(&gid);
+                                // Also forget this GID from auto_paused so the schedule tick
+                                // won't try to unpause a deleted job (review finding #1).
+                                auto_paused.remove(&gid);
                                 let req = JsonRpcRequest::new("aria2.remove", json!([gid]));
                                 let msg = serde_json::to_string(&req).unwrap();
                                 debug!("→ aria2.remove {gid}");
