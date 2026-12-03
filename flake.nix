@@ -78,7 +78,9 @@
             ];
 
             # gpui X11/Wayland system dependencies (build inputs make headers + libs available)
-            buildInputs = with pkgs; [
+            # Linux-only: gpui links native frameworks on macOS, and wayland/mesa
+            # refuse darwin during eval.
+            buildInputs = [ pkgs.openssl ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux (with pkgs; [
               xorg.libxcb
               xorg.libX11
               xorg.libXcursor
@@ -90,8 +92,7 @@
               vulkan-loader
               mesa
               libGL
-              openssl
-            ];
+            ]);
 
             nativeBuildInputs = with pkgs; [
               pkg-config
