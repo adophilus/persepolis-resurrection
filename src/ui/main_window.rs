@@ -208,9 +208,10 @@ impl Render for MainWindow {
                             .child("No downloads yet.  Add a URL above.")
                             .into_any_element()]
                     } else {
+                        let client = self.client.clone();
                         downloads
                             .into_iter()
-                            .map(|snap| render_job_row(snap).into_any_element())
+                            .map(|snap| render_job_row(snap, client.clone()).into_any_element())
                             .collect()
                     }),
             )
@@ -227,7 +228,7 @@ impl Render for MainWindow {
 
 // ── Job row ──────────────────────────────────────────────────────────────────
 
-fn render_job_row(snap: ProgressSnapshot) -> impl IntoElement {
+fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoElement {
     let pct = (snap.fraction() * 100.0) as u32;
     let speed = snap.speed_str();
     let eta = snap.eta_secs().map(format_eta).unwrap_or_default();
@@ -249,6 +250,8 @@ fn render_job_row(snap: ProgressSnapshot) -> impl IntoElement {
     };
 
     let state_label = snap.status.label();
+    let gid = snap.gid.clone();
+    let status = snap.status;
 
     div()
         .flex()
@@ -295,25 +298,99 @@ fn render_job_row(snap: ProgressSnapshot) -> impl IntoElement {
                         .w(gpui::relative(snap.fraction())),
                 ),
         )
-        // Stats row
+        // Stats + control buttons row
         .child(
             div()
                 .flex()
-                .gap_4()
-                .text_xs()
-                .text_color(rgb(SUBTEXT))
-                .child(SharedString::from(format!("{pct}%")))
-                .child(SharedString::from(format!(
-                    "{} / {}",
-                    format_bytes(snap.completed_bytes),
-                    format_bytes(snap.total_bytes)
-                )))
-                .when(!speed.is_empty() && snap.status == JobState::Active, |d| {
-                    d.child(SharedString::from(speed))
-                })
-                .when(!eta.is_empty(), |d| {
-                    d.child(SharedString::from(format!("ETA {eta}")))
-                }),
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .text_xs()
+                        .text_color(rgb(SUBTEXT))
+                        .child(SharedString::from(format!("{pct}%")))
+                        .child(SharedString::from(format!(
+                            "{} / {}",
+                            format_bytes(snap.completed_bytes),
+                            format_bytes(snap.total_bytes)
+                        )))
+                        .when(!speed.is_empty() && status == JobState::Active, |d| {
+                            d.child(SharedString::from(speed))
+                        })
+                        .when(!eta.is_empty(), |d| {
+                            d.child(SharedString::from(format!("ETA {eta}")))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        // Pause button – only show if active
+                        .when(status == JobState::Active, |d| {
+                            let gid_pause = gid.clone();
+                            let client_pause = client.clone();
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("pause-{}", gid_pause)))
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(0x45475A))
+                                    .text_color(rgb(TEXT))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(0x585B70)))
+                                    .on_click(move |_event, _window, _cx| {
+                                        client_pause.pause(gid_pause.clone());
+                                    })
+                                    .child("⏸ Pause"),
+                            )
+                        })
+                        // Resume button – only show if paused
+                        .when(status == JobState::Paused, |d| {
+                            let gid_resume = gid.clone();
+                            let client_resume = client.clone();
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("resume-{}", gid_resume)))
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(SUCCESS))
+                                    .text_color(rgb(BG))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.85))
+                                    .on_click(move |_event, _window, _cx| {
+                                        client_resume.resume(gid_resume.clone());
+                                    })
+                                    .child("▶ Resume"),
+                            )
+                        })
+                        // Remove button – always present unless complete
+                        .when(status != JobState::Complete, |d| {
+                            let gid_remove = gid.clone();
+                            let client_remove = client.clone();
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("remove-{}", gid_remove)))
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .bg(rgb(ERROR))
+                                    .text_color(rgb(TEXT))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.85))
+                                    .on_click(move |_event, _window, _cx| {
+                                        client_remove.remove(gid_remove.clone());
+                                    })
+                                    .child("✕ Remove"),
+                            )
+                        }),
+                ),
         )
 }
 

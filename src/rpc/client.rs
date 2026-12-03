@@ -1,20 +1,24 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures::{SinkExt, StreamExt};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, warn};
 
-use crate::rpc::types::{
-    Aria2StatusResult, JobGid, JsonRpcRequest, JsonRpcResponse, ProgressSnapshot,
+use crate::{
+    persistence::DownloadRegistry,
+    rpc::types::{Aria2StatusResult, JobGid, JsonRpcRequest, JsonRpcResponse, ProgressSnapshot},
 };
 
 /// Commands the UI sends to the background worker.
 #[derive(Debug)]
 pub enum Aria2Command {
     AddUri { url: String },
+    Pause { gid: JobGid },
+    Resume { gid: JobGid },
+    Remove { gid: JobGid },
 }
 
 /// A poll-driven client that keeps a snapshot table in shared memory so the UI
@@ -25,13 +29,19 @@ pub struct Aria2Client {
     tx: mpsc::Sender<Aria2Command>,
     /// Latest known snapshot for each GID.  UI reads this directly.
     pub snapshots: Arc<RwLock<HashMap<JobGid, ProgressSnapshot>>>,
+    /// Shared download registry for persistence.
+    #[allow(dead_code)]
+    registry: Arc<Mutex<DownloadRegistry>>,
 }
 
 impl Aria2Client {
     /// Connects to `ws://127.0.0.1:{port}/jsonrpc` and starts the background
-    /// poll loop.  Returns immediately; the caller must `.await` the returned
-    /// JoinHandle only if it wants to know when the loop exits.
-    pub async fn connect(port: u16) -> anyhow::Result<Self> {
+    /// poll loop.  Returns immediately; the background task runs for the
+    /// lifetime of the application.
+    pub async fn connect(
+        port: u16,
+        registry: Arc<Mutex<DownloadRegistry>>,
+    ) -> anyhow::Result<Self> {
         let url = format!("ws://127.0.0.1:{port}/jsonrpc");
         info!("Connecting to aria2 RPC at {url}");
 
@@ -42,6 +52,7 @@ impl Aria2Client {
         let snapshots: Arc<RwLock<HashMap<JobGid, ProgressSnapshot>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let snapshots_bg = Arc::clone(&snapshots);
+        let registry_bg = Arc::clone(&registry);
 
         // Background task: drives the WebSocket and polls aria2 every second.
         tokio::spawn(async move {
@@ -53,6 +64,13 @@ impl Aria2Client {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             Aria2Command::AddUri { url } => {
+                                // Record the URL immediately so it appears in the
+                                // registry even before aria2 acknowledges the GID.
+                                {
+                                    let mut reg = registry_bg.lock();
+                                    reg.upsert(url.clone(), None, "waiting".into());
+                                    reg.save();
+                                }
                                 let req = JsonRpcRequest::new(
                                     "aria2.addUri",
                                     json!([[url], {"auto-file-renaming": "false"}]),
@@ -63,26 +81,48 @@ impl Aria2Client {
                                     error!("WS send error: {e}");
                                 }
                             }
+                            Aria2Command::Pause { gid } => {
+                                let req = JsonRpcRequest::new("aria2.pause", json!([gid]));
+                                let msg = serde_json::to_string(&req).unwrap();
+                                debug!("→ aria2.pause {gid}");
+                                if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
+                                    error!("WS send error: {e}");
+                                }
+                            }
+                            Aria2Command::Resume { gid } => {
+                                let req = JsonRpcRequest::new("aria2.unpause", json!([gid]));
+                                let msg = serde_json::to_string(&req).unwrap();
+                                debug!("→ aria2.unpause {gid}");
+                                if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
+                                    error!("WS send error: {e}");
+                                }
+                            }
+                            Aria2Command::Remove { gid } => {
+                                let req = JsonRpcRequest::new("aria2.remove", json!([gid]));
+                                let msg = serde_json::to_string(&req).unwrap();
+                                debug!("→ aria2.remove {gid}");
+                                if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
+                                    error!("WS send error: {e}");
+                                }
+                            }
                         }
                     }
 
-                    // Poll progress: request tellActive + tellWaiting each tick.
+                    // Poll progress: request tellActive + tellWaiting + tellStopped each tick.
                     _ = poll_interval.tick() => {
-                        // ask for active downloads
+                        let fields = json!(["gid","status","totalLength","completedLength",
+                                           "downloadSpeed","connections","files","errorMessage"]);
                         let req_active = JsonRpcRequest::new(
                             "aria2.tellActive",
-                            json!([["gid","status","totalLength","completedLength",
-                                    "downloadSpeed","connections","files","errorMessage"]]),
+                            json!([fields]),
                         );
                         let req_waiting = JsonRpcRequest::new(
                             "aria2.tellWaiting",
-                            json!([0, 100, ["gid","status","totalLength","completedLength",
-                                            "downloadSpeed","connections","files","errorMessage"]]),
+                            json!([0, 100, fields]),
                         );
                         let req_stopped = JsonRpcRequest::new(
                             "aria2.tellStopped",
-                            json!([0, 100, ["gid","status","totalLength","completedLength",
-                                            "downloadSpeed","connections","files","errorMessage"]]),
+                            json!([0, 100, fields]),
                         );
                         for req in [req_active, req_waiting, req_stopped] {
                             let msg = serde_json::to_string(&req).unwrap();
@@ -100,7 +140,7 @@ impl Aria2Client {
                                 match serde_json::from_str::<JsonRpcResponse>(&text) {
                                     Ok(resp) => {
                                         if let Some(result) = resp.result {
-                                            Self::ingest_result(result, &snapshots_bg);
+                                            Self::ingest_result(result, &snapshots_bg, &registry_bg);
                                         } else if let Some(err) = resp.error {
                                             warn!("aria2 RPC error: {err}");
                                         }
@@ -135,6 +175,7 @@ impl Aria2Client {
         Ok(Self {
             tx: cmd_tx,
             snapshots,
+            registry,
         })
     }
 
@@ -142,6 +183,24 @@ impl Aria2Client {
     pub fn add_uri(&self, url: String) {
         if self.tx.try_send(Aria2Command::AddUri { url }).is_err() {
             error!("Command channel full – add_uri dropped");
+        }
+    }
+
+    pub fn pause(&self, gid: JobGid) {
+        if self.tx.try_send(Aria2Command::Pause { gid }).is_err() {
+            error!("Command channel full – pause dropped");
+        }
+    }
+
+    pub fn resume(&self, gid: JobGid) {
+        if self.tx.try_send(Aria2Command::Resume { gid }).is_err() {
+            error!("Command channel full – resume dropped");
+        }
+    }
+
+    pub fn remove(&self, gid: JobGid) {
+        if self.tx.try_send(Aria2Command::Remove { gid }).is_err() {
+            error!("Command channel full – remove dropped");
         }
     }
 
@@ -158,17 +217,41 @@ impl Aria2Client {
     fn ingest_result(
         result: serde_json::Value,
         snapshots: &Arc<RwLock<HashMap<JobGid, ProgressSnapshot>>>,
+        registry: &Arc<Mutex<DownloadRegistry>>,
     ) {
         match result {
             serde_json::Value::Array(arr) => {
-                for item in arr {
-                    match serde_json::from_value::<Aria2StatusResult>(item) {
-                        Ok(status) => {
-                            let snap = status.into_snapshot();
-                            snapshots.write().insert(snap.gid.clone(), snap);
+                let mut reg_dirty = false;
+                {
+                    let mut reg = registry.lock();
+                    for item in arr {
+                        match serde_json::from_value::<Aria2StatusResult>(item) {
+                            Ok(status) => {
+                                // Update registry with GID and current status so
+                                // it survives restarts.
+                                let url = status
+                                    .files
+                                    .first()
+                                    .and_then(|f| f.uris.first())
+                                    .map(|u| u.uri.clone())
+                                    .unwrap_or_default();
+                                if !url.is_empty() {
+                                    reg.upsert(
+                                        url,
+                                        Some(status.gid.clone()),
+                                        status.status.clone(),
+                                    );
+                                    reg_dirty = true;
+                                }
+                                let snap = status.into_snapshot();
+                                snapshots.write().insert(snap.gid.clone(), snap);
+                            }
+                            Err(e) => debug!("Could not parse status item: {e}"),
                         }
-                        Err(e) => debug!("Could not parse status item: {e}"),
                     }
+                }
+                if reg_dirty {
+                    registry.lock().save();
                 }
             }
             serde_json::Value::String(gid) => {

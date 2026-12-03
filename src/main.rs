@@ -1,3 +1,4 @@
+mod persistence;
 mod rpc;
 mod ui;
 
@@ -20,10 +21,18 @@ fn main() {
         )
         .init();
 
+    let session_path = aria2_session_path();
+    info!("aria2 session file: {:?}", session_path);
+
+    // Load the download registry for persistence.
+    let registry = Arc::new(parking_lot::Mutex::new(
+        persistence::DownloadRegistry::load(),
+    ));
+
     // Spawn aria2c synchronously so we can wait for it to boot before
     // starting the UI.  We store the child in a thread that waits on it,
     // ensuring no zombie process is left behind.
-    let aria2_child = spawn_aria2(ARIA2_RPC_PORT);
+    let aria2_child = spawn_aria2(ARIA2_RPC_PORT, &session_path);
     std::thread::spawn(move || {
         let mut child = aria2_child;
         // Block until aria2 exits (happens when the app exits).
@@ -46,7 +55,10 @@ fn main() {
     // Connect to aria2.
     let client = {
         let rt = Arc::clone(&rt);
-        rt.block_on(async { retry_connect(ARIA2_RPC_PORT, 10, Duration::from_millis(300)).await })
+        let registry = Arc::clone(&registry);
+        rt.block_on(async {
+            retry_connect(ARIA2_RPC_PORT, 10, Duration::from_millis(300), registry).await
+        })
     };
 
     // Keep the runtime alive for the duration of the process.
@@ -61,9 +73,21 @@ fn main() {
     });
 }
 
+/// Returns the path aria2 should use for its session save/restore file.
+fn aria2_session_path() -> std::path::PathBuf {
+    dirs_next::data_local_dir()
+        .unwrap_or_else(|| {
+            dirs_next::home_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+                .join(".local/share")
+        })
+        .join("persepolis-resurrection")
+        .join("aria2.session")
+}
+
 /// Spawn `aria2c`.  Uses whichever `aria2c` is first on PATH (provided by the
 /// nix shell).  Returns the child so the caller can decide when to drop it.
-fn spawn_aria2(port: u16) -> std::process::Child {
+fn spawn_aria2(port: u16, session_path: &std::path::Path) -> std::process::Child {
     info!("Spawning aria2c on port {port}");
 
     let download_dir = dirs_next::download_dir()
@@ -71,18 +95,36 @@ fn spawn_aria2(port: u16) -> std::process::Child {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/tmp".to_string());
 
+    if let Some(parent) = session_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    // Build session-related args: always save the session on exit so the next
+    // launch can restore downloads in progress.  If a session file already
+    // exists, resume from it.
+    let session_path_str = session_path.to_string_lossy().into_owned();
+    let mut args = vec![
+        "--enable-rpc".to_string(),
+        "--rpc-listen-all=false".to_string(),
+        format!("--rpc-listen-port={port}"),
+        "--rpc-allow-origin-all".to_string(),
+        // Hard rules from spec 001 / issue #1068
+        "--auto-file-renaming=false".to_string(),
+        "--dir".to_string(),
+        download_dir,
+        "--quiet=true".to_string(),
+        // Persist downloads across restarts (M2)
+        format!("--save-session={session_path_str}"),
+        "--save-session-interval=30".to_string(),
+    ];
+
+    if session_path.exists() {
+        info!("Resuming from session file {:?}", session_path);
+        args.push(format!("--input-file={session_path_str}"));
+    }
+
     let child = std::process::Command::new("aria2c")
-        .args([
-            "--enable-rpc",
-            "--rpc-listen-all=false",
-            &format!("--rpc-listen-port={port}"),
-            "--rpc-allow-origin-all",
-            // Hard rules from spec 001 / issue #1068
-            "--auto-file-renaming=false",
-            "--dir",
-            &download_dir,
-            "--quiet=true",
-        ])
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -95,9 +137,14 @@ fn spawn_aria2(port: u16) -> std::process::Child {
 
 /// Retry connecting to aria2 up to `attempts` times, sleeping `delay` between
 /// each try.
-async fn retry_connect(port: u16, attempts: u32, delay: Duration) -> Aria2Client {
+async fn retry_connect(
+    port: u16,
+    attempts: u32,
+    delay: Duration,
+    registry: Arc<parking_lot::Mutex<persistence::DownloadRegistry>>,
+) -> Aria2Client {
     for attempt in 1..=attempts {
-        match Aria2Client::connect(port).await {
+        match Aria2Client::connect(port, registry.clone()).await {
             Ok(client) => {
                 info!("Connected to aria2 RPC after {attempt} attempt(s)");
                 return client;
