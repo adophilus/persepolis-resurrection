@@ -38,11 +38,11 @@ websocket and restores the core Persepolis workflow:
 
 ## Milestones
 
-- [ ] M1: `cargo run` opens a gpui window; can add a URL and download a file to
+- [x] M1: `cargo run` opens a gpui window; can add a URL and download a file to
       completion with live progress
-- [ ] M2: pause/resume/remove; download list persists across restarts
-- [ ] M3: scheduling panel; yt-dlp handoff
-- [ ] M4: AI command bar; `.kiro/hooks` clean on `cargo clippy`
+- [x] M2: pause/resume/remove; download list persists across restarts
+- [x] M3: scheduling panel; yt-dlp handoff
+- [x] M4: AI command bar; `.kiro/hooks` clean on `cargo clippy`
 
 ## Acceptance
 
