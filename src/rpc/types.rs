@@ -96,8 +96,10 @@ pub struct ProgressSnapshot {
     pub total_bytes: u64,
     pub completed_bytes: u64,
     pub download_speed: u64, // bytes/sec
-    #[allow(dead_code)]
     pub connections: u32,
+    /// aria2's errorMessage for failed jobs, surfaced in the UI
+    /// (spec 001 / upstream issue #1131: never fail silently).
+    pub error_message: Option<String>,
 }
 
 impl ProgressSnapshot {
@@ -160,7 +162,7 @@ impl JobState {
     }
 }
 
-// Re-export a short alias used by the UI module.
+// Re-export kept for API symmetry with client.rs (importers can alias either name).
 #[allow(dead_code)]
 pub type JobStatus = ProgressSnapshot;
 
@@ -187,6 +189,7 @@ impl<P: Serialize> JsonRpcRequest<P> {
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcResponse {
+    /// Present on responses, absent on aria2 event notifications – unused for now.
     #[allow(dead_code)]
     pub id: Option<String>,
     pub result: Option<serde_json::Value>,
@@ -202,11 +205,8 @@ pub struct Aria2StatusResult {
     pub total_length: String,
     pub completed_length: String,
     pub download_speed: String,
-    #[allow(dead_code)]
-    pub num_pieces: Option<String>,
     pub connections: String,
     pub files: Vec<Aria2FileInfo>,
-    #[allow(dead_code)]
     pub error_message: Option<String>,
 }
 
@@ -232,6 +232,7 @@ impl Aria2StatusResult {
             completed_bytes: self.completed_length.parse().unwrap_or(0),
             download_speed: self.download_speed.parse().unwrap_or(0),
             connections: self.connections.parse().unwrap_or(0),
+            error_message: self.error_message.filter(|m| !m.is_empty()),
         }
     }
 }

@@ -2,6 +2,7 @@
 ///
 /// All download logic lives here.  The UI layer only reads `JobStatus` values
 /// and sends commands through `Aria2Client`.
+pub mod ai;
 pub mod client;
 pub mod types;
 pub mod ytdlp;

@@ -23,11 +23,24 @@ use crate::{
 /// Commands the UI sends to the background worker.
 #[derive(Debug)]
 pub enum Aria2Command {
-    AddUri { url: String },
-    Pause { gid: JobGid },
-    Resume { gid: JobGid },
-    Remove { gid: JobGid },
-    SetSchedule { sched: Option<ScheduleWindow> },
+    /// `options` is an aria2 addUri options object (possibly empty), built from
+    /// AI-parsed download options when present (spec 001 M4-5).
+    AddUri {
+        url: String,
+        options: serde_json::Value,
+    },
+    Pause {
+        gid: JobGid,
+    },
+    Resume {
+        gid: JobGid,
+    },
+    Remove {
+        gid: JobGid,
+    },
+    SetSchedule {
+        sched: Option<ScheduleWindow>,
+    },
 }
 
 /// A poll-driven client that keeps a snapshot table in shared memory so the UI
@@ -76,7 +89,7 @@ impl Aria2Client {
                     // Handle commands from the UI.
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            Aria2Command::AddUri { url } => {
+                            Aria2Command::AddUri { url, options } => {
                                 // Video page URLs need yt-dlp resolution first
                                 // (spec 001 M3): resolve in the background, then
                                 // re-enter this arm with the direct media URL.
@@ -101,7 +114,7 @@ impl Aria2Client {
                                             reg.upsert(resolved.clone(), None, "waiting".into());
                                             reg.save();
                                         }
-                                        if tx.send(Aria2Command::AddUri { url: resolved }).await.is_err() {
+                                        if tx.send(Aria2Command::AddUri { url: resolved, options: serde_json::json!({}) }).await.is_err() {
                                             error!("Command channel closed during yt-dlp resolution");
                                         }
                                     });
@@ -113,9 +126,21 @@ impl Aria2Client {
                                         reg.upsert(url.clone(), None, "waiting".into());
                                         reg.save();
                                     }
+                                    // Base options per issue #1068, merged with any
+                                    // AI-parsed options (split/dir/out).
+                                    let mut params_obj = serde_json::Map::new();
+                                    params_obj.insert(
+                                        "auto-file-renaming".into(),
+                                        "false".into(),
+                                    );
+                                    if let Some(extra) = options.as_object() {
+                                        for (k, v) in extra {
+                                            params_obj.insert(k.clone(), v.clone());
+                                        }
+                                    }
                                     let req = JsonRpcRequest::new(
                                         "aria2.addUri",
-                                        json!([[url], {"auto-file-renaming": "false"}]),
+                                        json!([[url], params_obj]),
                                     );
                                     let msg = serde_json::to_string(&req).unwrap();
                                     debug!("→ aria2.addUri {url}");
@@ -141,6 +166,8 @@ impl Aria2Client {
                                 }
                             }
                             Aria2Command::Remove { gid } => {
+                                // Drop the registry row too – no ghost entries on restart.
+                                registry_bg.lock().remove_by_gid(&gid);
                                 let req = JsonRpcRequest::new("aria2.remove", json!([gid]));
                                 let msg = serde_json::to_string(&req).unwrap();
                                 debug!("→ aria2.remove {gid}");
@@ -266,8 +293,12 @@ impl Aria2Client {
     }
 
     /// Non-blocking command dispatch – logs if the channel is full.
-    pub fn add_uri(&self, url: String) {
-        if self.tx.try_send(Aria2Command::AddUri { url }).is_err() {
+    pub fn add_uri(&self, url: String, options: serde_json::Value) {
+        if self
+            .tx
+            .try_send(Aria2Command::AddUri { url, options })
+            .is_err()
+        {
             error!("Command channel full – add_uri dropped");
         }
     }

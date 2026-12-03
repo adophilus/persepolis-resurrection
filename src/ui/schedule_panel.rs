@@ -7,11 +7,13 @@ use super::main_window::{MainWindow, ACCENT, BG, BORDER, SUBTEXT, SUCCESS, SURFA
 use crate::rpc::types::ScheduleWindow;
 use crate::rpc::Aria2Client;
 
-/// Which schedule field is being typed into (None = URL input owns the keys).
+/// Which field is being typed into (None = URL input owns the keys).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleField {
     Start,
     End,
+    /// The AI command bar (spec 001 M4): keyboard input routes to `ai_input`.
+    AiBar,
 }
 
 /// Local edit state for the schedule panel's two time fields.
@@ -28,7 +30,7 @@ impl ScheduleUiState {
         let field = match self.focused {
             Some(ScheduleField::Start) => &mut self.start,
             Some(ScheduleField::End) => &mut self.end,
-            None => return,
+            _ => return,
         };
         let ok = ch.is_ascii_digit() || (ch == ':' && field.len() == 1);
         if ok && field.len() < 5 {
@@ -44,7 +46,7 @@ impl ScheduleUiState {
             Some(ScheduleField::End) => {
                 self.end.pop();
             }
-            None => {}
+            _ => {}
         }
     }
 }

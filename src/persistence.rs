@@ -88,8 +88,7 @@ impl DownloadRegistry {
         }
     }
 
-    /// Remove a job by GID.
-    #[allow(dead_code)]
+    /// Remove a job record by GID (used when the user removes a download).
     pub fn remove_by_gid(&mut self, gid: &str) {
         self.jobs.retain(|j| j.gid.as_deref() != Some(gid));
     }

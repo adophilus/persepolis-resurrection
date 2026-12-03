@@ -6,9 +6,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
 };
 
+use crate::rpc::ai::AiDownloadOptions;
 use crate::rpc::types::{JobState, ScheduleWindow};
 use crate::rpc::{Aria2Client, ProgressSnapshot};
-use crate::ui::schedule_panel::{render_schedule_panel, ScheduleUiState};
+use crate::ui::ai_bar::render_ai_bar;
+use crate::ui::schedule_panel::{render_schedule_panel, ScheduleField, ScheduleUiState};
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
@@ -35,6 +37,11 @@ pub struct MainWindow {
     downloads: Vec<ProgressSnapshot>,
     /// Schedule panel edit state (spec 001 M3).
     pub(crate) sched_state: ScheduleUiState,
+    /// AI command bar state (spec 001 M4).
+    pub(crate) ai_input: String,
+    pub(crate) ai_result: Option<String>,
+    pub(crate) ai_options: Option<AiDownloadOptions>,
+    pub(crate) ai_pending: bool,
 }
 
 impl Focusable for MainWindow {
@@ -86,7 +93,43 @@ impl MainWindow {
                 end: sched_end,
                 focused: None,
             },
+            ai_input: String::new(),
+            ai_result: None,
+            ai_options: None,
+            ai_pending: false,
         }
+    }
+
+    /// Send the AI bar's text to kiro-cli and surface parsed options.
+    pub(crate) fn dispatch_ask(&mut self, cx: &mut Context<Self>) {
+        if self.ai_pending {
+            return;
+        }
+        let prompt = self.ai_input.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.ai_pending = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let outcome = crate::rpc::ai::ask_kiro(&prompt).await;
+            let _ = view.update(cx, |this, cx| {
+                match outcome {
+                    Ok(text) => {
+                        let opts = crate::rpc::ai::parse_options(&text);
+                        this.ai_result = Some(text);
+                        this.ai_options = if opts.is_empty() { None } else { Some(opts) };
+                    }
+                    Err(e) => {
+                        this.ai_result = Some(format!("Error: {e}"));
+                        this.ai_options = None;
+                    }
+                }
+                this.ai_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -102,6 +145,11 @@ impl Render for MainWindow {
             .track_focus(&focus)
             .on_action(cx.listener(|this, _: &SubmitUrl, _window, _cx| {
                 // Enter in a schedule field applies the window instead of adding.
+                if this.sched_state.focused == Some(ScheduleField::AiBar) {
+                    this.dispatch_ask(_cx);
+                    this.sched_state.focused = None;
+                    return;
+                }
                 if this.sched_state.focused.is_some() {
                     let start = this.sched_state.start.trim().to_string();
                     let end = this.sched_state.end.trim().to_string();
@@ -119,12 +167,19 @@ impl Render for MainWindow {
                 }
                 let url = this.url_input.trim().to_string();
                 if !url.is_empty() {
-                    this.client.add_uri(url);
+                    let options = this
+                        .ai_options
+                        .as_ref()
+                        .map(|o| o.to_aria2_options())
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    this.client.add_uri(url, options);
                     this.url_input.clear();
                 }
             }))
             .on_action(cx.listener(|this, _: &BackspaceChar, _window, _cx| {
-                if this.sched_state.focused.is_some() {
+                if this.sched_state.focused == Some(ScheduleField::AiBar) {
+                    this.ai_input.pop();
+                } else if this.sched_state.focused.is_some() {
                     this.sched_state.pop_char();
                 } else {
                     this.url_input.pop();
@@ -141,10 +196,10 @@ impl Render for MainWindow {
                 if key.chars().count() == 1 && !event.keystroke.modifiers.control {
                     if let Some(ch) = key.chars().next() {
                         if !ch.is_control() {
-                            if this.sched_state.focused.is_some() {
-                                this.sched_state.push_char(ch);
-                            } else {
-                                this.url_input.push(ch);
+                            match this.sched_state.focused {
+                                Some(ScheduleField::AiBar) => this.ai_input.push(ch),
+                                Some(_) => this.sched_state.push_char(ch),
+                                None => this.url_input.push(ch),
                             }
                         }
                     }
@@ -221,13 +276,26 @@ impl Render for MainWindow {
                             .on_click(cx.listener(|this, _event, _window, _cx| {
                                 let url = this.url_input.trim().to_string();
                                 if !url.is_empty() {
-                                    this.client.add_uri(url);
+                                    let options = this
+                                        .ai_options
+                                        .as_ref()
+                                        .map(|o| o.to_aria2_options())
+                                        .unwrap_or_else(|| serde_json::json!({}));
+                                    this.client.add_uri(url, options);
                                     this.url_input.clear();
                                 }
                             }))
                             .child("Add Download"),
                     ),
             )
+            // AI command bar (spec 001 M4)
+            .child(render_ai_bar(
+                &self.ai_input,
+                self.ai_result.as_deref(),
+                self.ai_options.as_ref(),
+                self.ai_pending,
+                cx,
+            ))
             // Schedule panel (spec 001 M3)
             .child(render_schedule_panel(&self.client, &self.sched_state, cx))
             // ── Download list ──
@@ -292,6 +360,11 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
     let state_label = snap.status.label();
     let gid = snap.gid.clone();
     let status = snap.status;
+    let conn = snap.connections;
+    let error_msg = snap
+        .error_message
+        .clone()
+        .unwrap_or_else(|| "download failed".to_string());
 
     div()
         .flex()
@@ -358,6 +431,9 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
                         )))
                         .when(!speed.is_empty() && status == JobState::Active, |d| {
                             d.child(SharedString::from(speed))
+                        })
+                        .when(status == JobState::Active, |d| {
+                            d.child(SharedString::from(format!("{} conn", conn)))
                         })
                         .when(!eta.is_empty(), |d| {
                             d.child(SharedString::from(format!("ETA {eta}")))
@@ -432,6 +508,15 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
                         }),
                 ),
         )
+        // aria2's error line, surfaced instead of failing silently (issue #1131)
+        .when(status == JobState::Error, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(ERROR))
+                    .child(SharedString::from(format!("⚠ {error_msg}"))),
+            )
+        })
 }
 
 // ── Utilities ────────────────────────────────────────────────────────────────
