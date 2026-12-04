@@ -16,17 +16,17 @@ use crate::ui::schedule_panel::{render_schedule_panel, ScheduleField, ScheduleUi
 
 actions!(persepolis, [SubmitUrl, BackspaceChar, Quit]);
 
-// ── Colour palette (Catppuccin Mocha base) ──────────────────────────────────
+// ── Colour palette (resurrected-terminal base) ──────────────────────────────────
 
-pub(crate) const BASE: u32 = 0x181825; // sidebar / app chrome
-pub(crate) const BG: u32 = 0x1E1E2E; // main surface
-pub(crate) const SURFACE: u32 = 0x2A2A3E;
-pub(crate) const ACCENT: u32 = 0x89B4FA; // blue
-pub(crate) const SUCCESS: u32 = 0xA6E3A1; // green
-pub(crate) const ERROR: u32 = 0xF38BA8; // red
-pub(crate) const TEXT: u32 = 0xCDD6F4;
-pub(crate) const SUBTEXT: u32 = 0x6C7086;
-pub(crate) const BORDER: u32 = 0x45475A;
+pub(crate) const BASE: u32 = 0x121110; // sidebar / app chrome
+pub(crate) const BG: u32 = 0x191714; // main surface
+pub(crate) const SURFACE: u32 = 0x221F1B; // cards / inputs
+pub(crate) const ACCENT: u32 = 0xE8813A; // pumpkin
+pub(crate) const SUCCESS: u32 = 0x9CC25F; // phosphor
+pub(crate) const ERROR: u32 = 0xE5534B; // blood
+pub(crate) const TEXT: u32 = 0xE8E0D0; // bone
+pub(crate) const SUBTEXT: u32 = 0x8F8574; // warm gray
+pub(crate) const BORDER: u32 = 0x33302A;
 
 // ── MainWindow ───────────────────────────────────────────────────────────────
 
@@ -263,9 +263,9 @@ impl Render for MainWindow {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(filter_row("⬇ All", &downloads.len().to_string(), true))
-                            .child(filter_row("⚡ Active", &active_n.to_string(), false))
-                            .child(filter_row("☠ Done", &done_n.to_string(), false)),
+                            .child(filter_row("↓ all ", &downloads.len().to_string(), true))
+                            .child(filter_row("~ active ", &active_n.to_string(), false))
+                            .child(filter_row("☠ done ", &done_n.to_string(), false)),
                     )
                     .child(divider())
                     // Schedule
