@@ -135,10 +135,13 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let url_input = self.url_input.clone();
         let downloads = self.downloads.clone();
         let focus = self.focus.clone();
+        // Responsive: hide the sidebar on narrow windows (gpui re-renders on
+        // resize, so this acts as a breakpoint).
+        let show_sidebar = window.viewport_size().width > px(760.0);
 
         let active_n = downloads
             .iter()
@@ -228,71 +231,74 @@ impl Render for MainWindow {
             .size_full()
             .bg(rgb(BASE))
             .text_color(rgb(TEXT))
-            // ── Sidebar ──
-            .child(
-                div()
-                    .w(px(190.0))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_3()
-                    .border_r_1()
-                    .border_color(rgb(BORDER))
-                    // Brand
-                    .child(
-                        div()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(ACCENT))
-                                    .child("▲ Persepolis"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(SUBTEXT))
-                                    .child("☠ resurrected · Kiroween 2026"),
-                            ),
-                    )
-                    .child(divider())
-                    // Filters
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(filter_row("↓ all ", &downloads.len().to_string(), true))
-                            .child(filter_row("~ active ", &active_n.to_string(), false))
-                            .child(filter_row("☠ done ", &done_n.to_string(), false)),
-                    )
-                    .child(divider())
-                    // Schedule
-                    .child(render_schedule_panel(&self.client, &self.sched_state, cx))
-                    .child(divider())
-                    // AI bar
-                    .child(render_ai_bar(
-                        &self.ai_input,
-                        self.ai_result.as_deref(),
-                        self.ai_options.as_ref(),
-                        self.ai_pending,
-                        cx,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(SUBTEXT))
-                            .child("ctrl-q to quit"),
-                    ),
-            )
+            // ── Sidebar (hidden below 760px) ──
+            .when(show_sidebar, |d| {
+                d.child(
+                    div()
+                        .w(px(190.0))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_3()
+                        .border_r_1()
+                        .border_color(rgb(BORDER))
+                        // Brand
+                        .child(
+                            div()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgb(ACCENT))
+                                        .child("▲ Persepolis"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(SUBTEXT))
+                                        .child("☠ resurrected · Kiroween 2026"),
+                                ),
+                        )
+                        .child(divider())
+                        // Filters
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(filter_row("↓ all ", &downloads.len().to_string(), true))
+                                .child(filter_row("~ active ", &active_n.to_string(), false))
+                                .child(filter_row("☠ done ", &done_n.to_string(), false)),
+                        )
+                        .child(divider())
+                        // Schedule
+                        .child(render_schedule_panel(&self.client, &self.sched_state, cx))
+                        .child(divider())
+                        // AI bar
+                        .child(render_ai_bar(
+                            &self.ai_input,
+                            self.ai_result.as_deref(),
+                            self.ai_options.as_ref(),
+                            self.ai_pending,
+                            cx,
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(SUBTEXT))
+                                .child("ctrl-q to quit"),
+                        ),
+                )
+            })
             // ── Main column ──
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(0.0))
                     .h_full()
                     .bg(rgb(BG))
                     .p_4()
@@ -330,6 +336,7 @@ impl Render for MainWindow {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w(px(0.0))
                                     .h(px(38.0))
                                     .px_3()
                                     .py_2()
@@ -509,6 +516,7 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
                 .flex_col()
                 .gap_1()
                 .flex_1()
+                .min_w(px(0.0))
                 .p_2()
                 // Filename + state badge + controls
                 .child(
@@ -626,9 +634,10 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
                                 .w(gpui::relative(snap.fraction())),
                         ),
                 )
-                // Stats
+                // Stats (w_full lets long lines wrap instead of clipping)
                 .child(
                     div()
+                        .w_full()
                         .text_xs()
                         .text_color(rgb(SUBTEXT))
                         .child(SharedString::from(stats_line)),
@@ -637,6 +646,7 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
                 .when(status == JobState::Error, |d| {
                     d.child(
                         div()
+                            .w_full()
                             .text_xs()
                             .text_color(rgb(ERROR))
                             .child(SharedString::from(format!("⚠ {error_msg}"))),
