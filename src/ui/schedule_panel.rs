@@ -1,6 +1,6 @@
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, Context, InteractiveElement, IntoElement, SharedString,
-    StatefulInteractiveElement, Styled,
+    div, prelude::*, px, rgb, AnyElement, Context, Focusable, InteractiveElement, IntoElement,
+    SharedString, StatefulInteractiveElement, Styled,
 };
 
 use super::main_window::{MainWindow, ACCENT, BASE, BORDER, SUBTEXT, SURFACE, TEXT};
@@ -90,7 +90,7 @@ pub fn render_schedule_panel(
         .bg(rgb(if enabled { ACCENT } else { SURFACE }))
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
-        .on_click(cx.listener(move |this, _e, _w, _cx| {
+        .on_click(cx.listener(move |this, _e, _w, cx| {
             let next = match this.client.schedule() {
                 Some(mut s) => {
                     s.enabled = !s.enabled;
@@ -103,6 +103,7 @@ pub fn render_schedule_panel(
                 }),
             };
             this.client.set_schedule(next);
+            cx.notify();
         }))
         .child(knob);
 
@@ -135,8 +136,10 @@ pub fn render_schedule_panel(
                     .cursor_pointer()
                     .text_xs()
                     .text_color(rgb(if value.is_empty() { SUBTEXT } else { TEXT }))
-                    .on_click(cx.listener(move |this, _e, _w, _cx| {
+                    .on_click(cx.listener(move |this, _e, window, cx| {
                         this.sched_state.focused = Some(field);
+                        window.focus(&this.focus_handle(cx));
+                        cx.notify();
                     }))
                     .child(SharedString::from(if value.is_empty() {
                         "HH:MM".to_string()

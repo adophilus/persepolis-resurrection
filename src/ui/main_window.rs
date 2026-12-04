@@ -150,6 +150,7 @@ impl Render for MainWindow {
         let url_input = self.url_input.clone();
         let all_downloads = self.downloads.clone();
         let focus = self.focus.clone();
+        let url_focus = self.focus.clone();
         let filter = self.filter;
         // Responsive: hide the sidebar on narrow windows (gpui re-renders on
         // resize, so this acts as a breakpoint).
@@ -264,11 +265,12 @@ impl Render for MainWindow {
             .id("root")
             .key_context("persepolis")
             .track_focus(&focus)
-            .on_action(cx.listener(|this, _: &SubmitUrl, _window, _cx| {
+            .on_action(cx.listener(|this, _: &SubmitUrl, _window, cx| {
                 // Enter in a schedule field applies the window instead of adding.
                 if this.sched_state.focused == Some(ScheduleField::AiBar) {
-                    this.dispatch_ask(_cx);
+                    this.dispatch_ask(cx);
                     this.sched_state.focused = None;
+                    cx.notify();
                     return;
                 }
                 if this.sched_state.focused.is_some() {
@@ -284,6 +286,7 @@ impl Render for MainWindow {
                         }));
                     }
                     this.sched_state.focused = None;
+                    cx.notify();
                     return;
                 }
                 let url = this.url_input.trim().to_string();
@@ -296,8 +299,9 @@ impl Render for MainWindow {
                     this.client.add_uri(url, options);
                     this.url_input.clear();
                 }
+                cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &BackspaceChar, _window, _cx| {
+            .on_action(cx.listener(|this, _: &BackspaceChar, _window, cx| {
                 if this.sched_state.focused == Some(ScheduleField::AiBar) {
                     this.ai_input.pop();
                 } else if this.sched_state.focused.is_some() {
@@ -305,11 +309,12 @@ impl Render for MainWindow {
                 } else {
                     this.url_input.pop();
                 }
+                cx.notify();
             }))
             .on_action(cx.listener(|_this, _: &Quit, _window, cx| {
                 cx.quit();
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, _cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 // Capture printable characters into whichever field owns input.
                 let key = &event.keystroke.key;
                 if key.chars().count() == 1 && !event.keystroke.modifiers.control {
@@ -320,6 +325,7 @@ impl Render for MainWindow {
                                 Some(_) => this.sched_state.push_char(ch),
                                 None => this.url_input.push(ch),
                             }
+                            cx.notify();
                         }
                     }
                 }
@@ -425,6 +431,7 @@ impl Render for MainWindow {
                             .items_center()
                             .child(
                                 div()
+                                    .id("url-input")
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .h(px(40.0))
@@ -434,7 +441,17 @@ impl Render for MainWindow {
                                     .overflow_hidden()
                                     .bg(rgb(SURFACE))
                                     .border_1()
-                                    .border_color(rgb(BORDER))
+                                    .border_color(rgb(if self.sched_state.focused.is_none() {
+                                        ACCENT
+                                    } else {
+                                        BORDER
+                                    }))
+                                    .cursor_text()
+                                    .on_click(cx.listener(move |this, _e, window, cx| {
+                                        this.sched_state.focused = None;
+                                        window.focus(&url_focus);
+                                        cx.notify();
+                                    }))
                                     .rounded_lg()
                                     .text_sm()
                                     .text_color(if url_input.is_empty() {

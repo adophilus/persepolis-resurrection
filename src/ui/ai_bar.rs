@@ -1,5 +1,5 @@
 use gpui::{
-    div, prelude::*, px, rgb, Context, InteractiveElement, IntoElement, SharedString,
+    div, prelude::*, px, rgb, Context, Focusable, InteractiveElement, IntoElement, SharedString,
     StatefulInteractiveElement, Styled,
 };
 
@@ -71,8 +71,10 @@ pub fn render_ai_bar(
                 .text_xs()
                 .cursor_pointer()
                 .text_color(rgb(if ai_input.is_empty() { SUBTEXT } else { TEXT }))
-                .on_click(cx.listener(|this, _e, _w, _cx| {
+                .on_click(cx.listener(|this, _e, window, cx| {
                     this.sched_state.focused = Some(ScheduleField::AiBar);
+                    window.focus(&this.focus_handle(cx));
+                    cx.notify();
                 }))
                 .child(input_text),
         )
