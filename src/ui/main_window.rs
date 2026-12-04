@@ -570,7 +570,14 @@ pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle
             }),
             ..Default::default()
         },
-        |_window, cx| cx.new(|cx| MainWindow::new(client, cx)),
+        |window, cx| {
+            let view = cx.new(|cx| MainWindow::new(client, cx));
+            // Focus the root handle, or the window never receives key events
+            // (URL entry, bindings) — first-launch bug caught on zenith.
+            let handle = view.read(cx).focus_handle(cx);
+            handle.focus(window);
+            view
+        },
     )
     .expect("failed to open main window")
 }
