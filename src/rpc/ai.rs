@@ -19,6 +19,17 @@ use tracing::{info, warn};
 /// The prompt is wrapped so kiro replies in the `key: value` shape that
 /// [`parse_options`] understands.
 pub async fn ask_kiro(prompt: &str) -> anyhow::Result<String> {
+    // The caller runs on gpui's executor (not tokio) — tokio's async process
+    // spawn panics outside a tokio runtime, so the work is spawned onto a
+    // dedicated runtime instead.
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    let rt = RT.get_or_init(|| tokio::runtime::Runtime::new().expect("tokio runtime"));
+    rt.spawn(ask_kiro_inner(prompt.to_string()))
+        .await
+        .context("kiro worker crashed")?
+}
+
+async fn ask_kiro_inner(prompt: String) -> anyhow::Result<String> {
     let wrapped = format!(
         "You are translating a download request into options. Reply with ONLY \
          these lines that apply, no other text: connections: <number>, \
