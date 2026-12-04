@@ -145,7 +145,7 @@ pub fn render_schedule_panel(
                         .text_sm()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(TEXT))
-                        .child("⏰ Schedule"),
+                        .child("schedule"),
                 )
                 .child(toggle_btn),
         )
