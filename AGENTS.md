@@ -165,3 +165,22 @@ The clippy gate is strict (warnings deny); fmt every edit batch.
   (click-only; code-reviewed, never hand-exercised — first rehearsal step).
 - Kiro credits: kiro-cli on contabo is signed in; sign-in on zenith is
   interactive (`kiro-cli`, browser flow) and was last done Dec 3.
+
+## Demo baseline (read before demoing/recording)
+
+The verified demo state is git tag **`demo-baseline` = 4ce02c4** (plus
+`5cd8674`, docs-only, runtime-identical). Verified on zenith: app builds,
+launches, downloads complete end-to-end, errors surface, sidebar + palette +
+responsive behavior all visually confirmed.
+
+If `origin/main` has moved past it (another agent committing), do NOT demo
+from an unverified HEAD. Either:
+1. `git fetch && git checkout demo-baseline && nix develop -c cargo build`
+   and run from the tag, or
+2. quickly re-verify the new HEAD with the launch + screenshot loop above,
+   then demo from it.
+
+The running instance on zenith (built from 4ce02c4-era code) is expected to
+stay alive; if it's gone, relaunch per "Run" above. Note: zenith rebooting
+changes HYPRLAND_INSTANCE_SIGNATURE — re-derive via
+`ls /run/user/$(id -u)/hypr/`.
