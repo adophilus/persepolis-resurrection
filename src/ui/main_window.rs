@@ -16,9 +16,10 @@ use crate::ui::schedule_panel::{render_schedule_panel, ScheduleField, ScheduleUi
 
 actions!(persepolis, [SubmitUrl, BackspaceChar, Quit]);
 
-// ── Colour palette ───────────────────────────────────────────────────────────
+// ── Colour palette (Catppuccin Mocha base) ──────────────────────────────────
 
-pub(crate) const BG: u32 = 0x1E1E2E; // dark base
+pub(crate) const BASE: u32 = 0x181825; // sidebar / app chrome
+pub(crate) const BG: u32 = 0x1E1E2E; // main surface
 pub(crate) const SURFACE: u32 = 0x2A2A3E;
 pub(crate) const ACCENT: u32 = 0x89B4FA; // blue
 pub(crate) const SUCCESS: u32 = 0xA6E3A1; // green
@@ -139,6 +140,25 @@ impl Render for MainWindow {
         let downloads = self.downloads.clone();
         let focus = self.focus.clone();
 
+        let active_n = downloads
+            .iter()
+            .filter(|s| s.status == JobState::Active)
+            .count();
+        let done_n = downloads
+            .iter()
+            .filter(|s| s.status == JobState::Complete)
+            .count();
+        let total_speed: u64 = downloads
+            .iter()
+            .filter(|s| s.status == JobState::Active)
+            .map(|s| s.download_speed)
+            .sum();
+        let speed_str = if active_n > 0 {
+            format_bytes_per_sec(total_speed)
+        } else {
+            "idle".to_string()
+        };
+
         div()
             .id("root")
             .key_context("persepolis")
@@ -189,10 +209,8 @@ impl Render for MainWindow {
                 cx.quit();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, _cx| {
-                // Capture printable characters into the URL input.
+                // Capture printable characters into whichever field owns input.
                 let key = &event.keystroke.key;
-                // Single visible character – append to buffer.
-                // (Arrow/ctrl/alt keys have multi-char names like "left", "ctrl".)
                 if key.chars().count() == 1 && !event.keystroke.modifiers.control {
                     if let Some(ch) = key.chars().next() {
                         if !ch.is_control() {
@@ -206,132 +224,217 @@ impl Render for MainWindow {
                 }
             }))
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(BASE))
             .text_color(rgb(TEXT))
-            .p_4()
-            .gap_4()
-            // ── Header ──
+            // ── Sidebar ──
             .child(
                 div()
+                    .w(px(190.0))
+                    .h_full()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_3()
+                    .p_3()
+                    .border_r_1()
+                    .border_color(rgb(BORDER))
+                    // Brand
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(ACCENT))
-                            .child("Persepolis"),
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(ACCENT))
+                                    .child("▲ Persepolis"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(SUBTEXT))
+                                    .child("☠ resurrected · Kiroween 2026"),
+                            ),
                     )
+                    .child(divider())
+                    // Filters
                     .child(
                         div()
-                            .text_sm()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(filter_row("⬇ All", &downloads.len().to_string(), true))
+                            .child(filter_row("⚡ Active", &active_n.to_string(), false))
+                            .child(filter_row("☠ Done", &done_n.to_string(), false)),
+                    )
+                    .child(divider())
+                    // Schedule
+                    .child(render_schedule_panel(&self.client, &self.sched_state, cx))
+                    .child(divider())
+                    // AI bar
+                    .child(render_ai_bar(
+                        &self.ai_input,
+                        self.ai_result.as_deref(),
+                        self.ai_options.as_ref(),
+                        self.ai_pending,
+                        cx,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
                             .text_color(rgb(SUBTEXT))
-                            .child("Download Manager"),
+                            .child("ctrl-q to quit"),
                     ),
             )
-            // ── URL input bar ──
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(40.0))
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(SURFACE))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .rounded_md()
-                            .text_sm()
-                            .text_color(if url_input.is_empty() {
-                                rgb(SUBTEXT)
-                            } else {
-                                rgb(TEXT)
-                            })
-                            .child(if url_input.is_empty() {
-                                SharedString::from("Paste or type a URL, then press Enter…")
-                            } else {
-                                SharedString::from(url_input.clone())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("add-btn")
-                            .h(px(40.0))
-                            .px_4()
-                            .py_2()
-                            .bg(rgb(ACCENT))
-                            .text_color(rgb(BG))
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .on_click(cx.listener(|this, _event, _window, _cx| {
-                                let url = this.url_input.trim().to_string();
-                                if !url.is_empty() {
-                                    let options = this
-                                        .ai_options
-                                        .as_ref()
-                                        .map(|o| o.to_aria2_options())
-                                        .unwrap_or_else(|| serde_json::json!({}));
-                                    this.client.add_uri(url, options);
-                                    this.url_input.clear();
-                                }
-                            }))
-                            .child("Add Download"),
-                    ),
-            )
-            // AI command bar (spec 001 M4)
-            .child(render_ai_bar(
-                &self.ai_input,
-                self.ai_result.as_deref(),
-                self.ai_options.as_ref(),
-                self.ai_pending,
-                cx,
-            ))
-            // Schedule panel (spec 001 M3)
-            .child(render_schedule_panel(&self.client, &self.sched_state, cx))
-            // ── Download list ──
+            // ── Main column ──
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
                     .flex_1()
-                    .children(if downloads.is_empty() {
-                        vec![div()
+                    .h_full()
+                    .bg(rgb(BG))
+                    .p_4()
+                    .gap_3()
+                    // Header: title + live counters
+                    .child(
+                        div()
                             .flex()
+                            .justify_between()
                             .items_center()
-                            .justify_center()
-                            .flex_1()
-                            .text_color(rgb(SUBTEXT))
-                            .text_sm()
-                            .child("No downloads yet.  Add a URL above.")
-                            .into_any_element()]
-                    } else {
-                        let client = self.client.clone();
-                        downloads
-                            .into_iter()
-                            .map(|snap| render_job_row(snap, client.clone()).into_any_element())
-                            .collect()
-                    }),
-            )
-            // ── Status bar ──
-            .child(div().h(px(1.0)).bg(rgb(BORDER)))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(SUBTEXT))
-                    .child("ctrl-q to quit · Enter to start download"),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(SUBTEXT))
+                                    .child("Download Manager"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .text_xs()
+                                    .text_color(rgb(SUBTEXT))
+                                    .child(SharedString::from(format!("↓ {}", speed_str)))
+                                    .child(SharedString::from(format!("{} active", active_n)))
+                                    .child(SharedString::from(format!("{} done", done_n))),
+                            ),
+                    )
+                    // URL toolbar
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(38.0))
+                                    .px_3()
+                                    .py_2()
+                                    .bg(rgb(SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(BORDER))
+                                    .rounded_md()
+                                    .text_sm()
+                                    .text_color(if url_input.is_empty() {
+                                        rgb(SUBTEXT)
+                                    } else {
+                                        rgb(TEXT)
+                                    })
+                                    .child(if url_input.is_empty() {
+                                        SharedString::from("Paste or type a URL, then press Enter…")
+                                    } else {
+                                        SharedString::from(url_input.clone())
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("add-btn")
+                                    .px_4()
+                                    .py_2()
+                                    .bg(rgb(ACCENT))
+                                    .text_color(rgb(BG))
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.85))
+                                    .on_click(cx.listener(|this, _event, _window, _cx| {
+                                        let url = this.url_input.trim().to_string();
+                                        if !url.is_empty() {
+                                            let options = this
+                                                .ai_options
+                                                .as_ref()
+                                                .map(|o| o.to_aria2_options())
+                                                .unwrap_or_else(|| serde_json::json!({}));
+                                            this.client.add_uri(url, options);
+                                            this.url_input.clear();
+                                        }
+                                    }))
+                                    .child("Add Download"),
+                            ),
+                    )
+                    // Download list
+                    .child(div().flex().flex_col().gap_2().flex_1().children(
+                        if downloads.is_empty() {
+                            vec![empty_state().into_any_element()]
+                        } else {
+                            let client = self.client.clone();
+                            downloads
+                                .into_iter()
+                                .map(|snap| render_job_row(snap, client.clone()).into_any_element())
+                                .collect()
+                        },
+                    )),
             )
     }
+}
+
+// ── Sidebar helpers ──────────────────────────────────────────────────────────
+
+fn divider() -> impl IntoElement {
+    div().h(px(1.0)).w_full().bg(rgb(BORDER))
+}
+
+fn filter_row(label: &str, count: &str, active: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_sm()
+        .when(active, |d| {
+            d.bg(rgb(SURFACE))
+                .text_color(rgb(TEXT))
+                .font_weight(gpui::FontWeight::MEDIUM)
+        })
+        .when(!active, |d| d.text_color(rgb(SUBTEXT)))
+        .child(SharedString::from(label.to_string()))
+        .child(SharedString::from(count.to_string()))
+}
+
+fn empty_state() -> impl IntoElement {
+    let dim = rgb(SUBTEXT);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .flex_1()
+        .gap_1()
+        .text_color(dim)
+        .child(div().text_base().child("˚ ✦ ˚"))
+        .child(div().text_base().child(" (\\____/)"))
+        .child(
+            div()
+                .text_base()
+                .child(" ( -ᴥ- )  nothing in the graveyard"),
+        )
+        .child(div().text_base().child(" /|    |\\  add a URL above"))
+        .child(div().text_base().child("  \"  \"    to resurrect one"))
 }
 
 // ── Job row ──────────────────────────────────────────────────────────────────
@@ -366,157 +469,180 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
         .clone()
         .unwrap_or_else(|| "download failed".to_string());
 
+    let bytes = format!(
+        "{}/{}",
+        format_bytes(snap.completed_bytes),
+        format_bytes(snap.total_bytes)
+    );
+    let stats_line = match status {
+        JobState::Complete => format!("✦ resurrected · {}", format_bytes(snap.total_bytes)),
+        JobState::Active => {
+            let mut parts = vec![format!("{pct}%"), bytes.clone()];
+            if !speed.is_empty() {
+                parts.push(speed.clone());
+            }
+            if !eta.is_empty() {
+                parts.push(format!("ETA {eta}"));
+            }
+            parts.push(format!("{conn} conn"));
+            parts.join(" · ")
+        }
+        JobState::Paused => format!("{pct}% · {bytes} · paused"),
+        JobState::Error => "download failed".to_string(),
+        _ => format!("{pct}% · {bytes}"),
+    };
+
     div()
         .flex()
-        .flex_col()
-        .gap_1()
-        .p_3()
+        .flex_row()
+        .gap_2()
         .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded_md()
-        // Filename + state badge
+        .overflow_hidden()
+        // State stripe
+        .child(div().w(px(3.0)).bg(state_color))
         .child(
             div()
                 .flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(TEXT))
-                        .child(SharedString::from(filename)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(state_color)
-                        .child(state_label),
-                ),
-        )
-        // Progress bar track
-        .child(
-            div()
-                .h(px(6.0))
-                .w_full()
-                .bg(rgb(BORDER))
-                .rounded_full()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(state_color)
-                        .w(gpui::relative(snap.fraction())),
-                ),
-        )
-        // Stats + control buttons row
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .p_2()
+                // Filename + state badge + controls
                 .child(
                     div()
                         .flex()
-                        .gap_4()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT))
+                                        .child(SharedString::from(filename)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(state_color)
+                                        .child(state_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                // Pause button – only show if active
+                                .when(status == JobState::Active, |d| {
+                                    let gid_pause = gid.clone();
+                                    let client_pause = client.clone();
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("pause-{}", gid_pause)))
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(BORDER))
+                                            .text_color(rgb(TEXT))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(0x585B70)))
+                                            .on_click(move |_event, _window, _cx| {
+                                                client_pause.pause(gid_pause.clone());
+                                            })
+                                            .child("⏸ Pause"),
+                                    )
+                                })
+                                // Resume button – only show if paused
+                                .when(status == JobState::Paused, |d| {
+                                    let gid_resume = gid.clone();
+                                    let client_resume = client.clone();
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "resume-{}",
+                                                gid_resume
+                                            )))
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(SUCCESS))
+                                            .text_color(rgb(BG))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.85))
+                                            .on_click(move |_event, _window, _cx| {
+                                                client_resume.resume(gid_resume.clone());
+                                            })
+                                            .child("▶ Resume"),
+                                    )
+                                })
+                                // Remove button – always present unless complete
+                                .when(status != JobState::Complete, |d| {
+                                    let gid_remove = gid.clone();
+                                    let client_remove = client.clone();
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "remove-{}",
+                                                gid_remove
+                                            )))
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .bg(rgb(ERROR))
+                                            .text_color(rgb(TEXT))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.85))
+                                            .on_click(move |_event, _window, _cx| {
+                                                client_remove.remove(gid_remove.clone());
+                                            })
+                                            .child("✕ Remove"),
+                                    )
+                                }),
+                        ),
+                )
+                // Progress bar
+                .child(
+                    div()
+                        .h(px(5.0))
+                        .w_full()
+                        .bg(rgb(BORDER))
+                        .rounded_full()
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(state_color)
+                                .w(gpui::relative(snap.fraction())),
+                        ),
+                )
+                // Stats
+                .child(
+                    div()
                         .text_xs()
                         .text_color(rgb(SUBTEXT))
-                        .child(SharedString::from(format!("{pct}%")))
-                        .child(SharedString::from(format!(
-                            "{} / {}",
-                            format_bytes(snap.completed_bytes),
-                            format_bytes(snap.total_bytes)
-                        )))
-                        .when(!speed.is_empty() && status == JobState::Active, |d| {
-                            d.child(SharedString::from(speed))
-                        })
-                        .when(status == JobState::Active, |d| {
-                            d.child(SharedString::from(format!("{} conn", conn)))
-                        })
-                        .when(!eta.is_empty(), |d| {
-                            d.child(SharedString::from(format!("ETA {eta}")))
-                        }),
+                        .child(SharedString::from(stats_line)),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        // Pause button – only show if active
-                        .when(status == JobState::Active, |d| {
-                            let gid_pause = gid.clone();
-                            let client_pause = client.clone();
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("pause-{}", gid_pause)))
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(0x45475A))
-                                    .text_color(rgb(TEXT))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(0x585B70)))
-                                    .on_click(move |_event, _window, _cx| {
-                                        client_pause.pause(gid_pause.clone());
-                                    })
-                                    .child("⏸ Pause"),
-                            )
-                        })
-                        // Resume button – only show if paused
-                        .when(status == JobState::Paused, |d| {
-                            let gid_resume = gid.clone();
-                            let client_resume = client.clone();
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("resume-{}", gid_resume)))
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(SUCCESS))
-                                    .text_color(rgb(BG))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.85))
-                                    .on_click(move |_event, _window, _cx| {
-                                        client_resume.resume(gid_resume.clone());
-                                    })
-                                    .child("▶ Resume"),
-                            )
-                        })
-                        // Remove button – always present unless complete
-                        .when(status != JobState::Complete, |d| {
-                            let gid_remove = gid.clone();
-                            let client_remove = client.clone();
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("remove-{}", gid_remove)))
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .bg(rgb(ERROR))
-                                    .text_color(rgb(TEXT))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.85))
-                                    .on_click(move |_event, _window, _cx| {
-                                        client_remove.remove(gid_remove.clone());
-                                    })
-                                    .child("✕ Remove"),
-                            )
-                        }),
-                ),
+                // aria2's error line, surfaced instead of failing silently (issue #1131)
+                .when(status == JobState::Error, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(ERROR))
+                            .child(SharedString::from(format!("⚠ {error_msg}"))),
+                    )
+                }),
         )
-        // aria2's error line, surfaced instead of failing silently (issue #1131)
-        .when(status == JobState::Error, |d| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(ERROR))
-                    .child(SharedString::from(format!("⚠ {error_msg}"))),
-            )
-        })
 }
 
 // ── Utilities ────────────────────────────────────────────────────────────────
@@ -549,7 +675,22 @@ fn format_eta(secs: u64) -> String {
     }
 }
 
-// ── Window opener ─────────────────────────────────────────────────────────────
+fn format_bytes_per_sec(bps: u64) -> String {
+    const K: u64 = 1024;
+    const M: u64 = K * 1024;
+    const G: u64 = M * 1024;
+    if bps >= G {
+        format!("{:.1} GB/s", bps as f64 / G as f64)
+    } else if bps >= M {
+        format!("{:.1} MB/s", bps as f64 / M as f64)
+    } else if bps >= K {
+        format!("{:.1} KB/s", bps as f64 / K as f64)
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+// ── Window opener ────────────────────────────────────────────────────────────
 
 pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle<MainWindow> {
     // Register key bindings at the application level.
@@ -559,7 +700,7 @@ pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle
         KeyBinding::new("ctrl-q", Quit, Some("persepolis")),
     ]);
 
-    let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+    let bounds = Bounds::centered(None, size(px(900.0), px(640.0)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

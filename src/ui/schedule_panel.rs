@@ -25,14 +25,14 @@ pub struct ScheduleUiState {
 }
 
 impl ScheduleUiState {
-    /// Push a character into the focused field, capped at "HH:MM" length.
+    /// Push a character into the focused schedule field, capped at "HH:MM".
+    /// The AI bar owns free-form text and is routed separately.
     pub fn push_char(&mut self, ch: char) {
         let field = match self.focused {
             Some(ScheduleField::Start) => &mut self.start,
             Some(ScheduleField::End) => &mut self.end,
             _ => return,
         };
-        // Colon allowed after two digits (position 2), not 1 (review finding #2).
         let ok = ch.is_ascii_digit() || (ch == ':' && field.len() == 2);
         if ok && field.len() < 5 {
             field.push(ch);
@@ -52,8 +52,8 @@ impl ScheduleUiState {
     }
 }
 
-/// Render the schedule panel: status line, enable/disable toggle, and the two
-/// time fields.  Click a field to focus it, type "HH:MM", press Enter to apply.
+/// Sidebar schedule block (compact, spec 001 M3): status, enable toggle,
+/// and the two time fields.  Click a field, type "HH:MM", press Enter.
 pub fn render_schedule_panel(
     client: &Aria2Client,
     sched: &ScheduleUiState,
@@ -66,19 +66,16 @@ pub fn render_schedule_panel(
         .map(|s| s.label())
         .unwrap_or_else(|| "off".to_string());
 
-    // Toggle button behaviour: flip `enabled`, or create a window from the
-    // draft fields if none exists yet.
-    let toggle_label = if enabled { "Disable" } else { "Enable" };
+    let toggle_label = if enabled { "off" } else { "on" };
     let toggle_btn = div()
         .id("schedule-toggle")
         .px_2()
-        .py_1()
+        .py_0p5()
         .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
         .rounded_md()
         .cursor_pointer()
-        .bg(if enabled { rgb(BORDER) } else { rgb(SUCCESS) })
-        .text_color(if enabled { rgb(TEXT) } else { rgb(BG) })
+        .bg(if enabled { rgb(SUCCESS) } else { rgb(BORDER) })
+        .text_color(if enabled { rgb(BG) } else { rgb(TEXT) })
         .hover(|s| s.opacity(0.85))
         .on_click(cx.listener(move |this, _e, _w, _cx| {
             let next = match this.client.schedule() {
@@ -105,15 +102,15 @@ pub fn render_schedule_panel(
         let id = SharedString::from(format!("sched-{}", label.to_lowercase()));
         div()
             .id(id)
-            .px_3()
-            .py_1()
-            .min_w(px(72.0))
+            .px_2()
+            .py_0p5()
+            .min_w(px(64.0))
             .bg(rgb(SURFACE))
             .border_1()
             .border_color(rgb(if is_focused { ACCENT } else { BORDER }))
             .rounded_md()
             .cursor_pointer()
-            .text_sm()
+            .text_xs()
             .text_color(rgb(if value.is_empty() { SUBTEXT } else { TEXT }))
             .on_click(cx.listener(move |this, _e, _w, _cx| {
                 this.sched_state.focused = Some(field);
@@ -137,12 +134,7 @@ pub fn render_schedule_panel(
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded_md()
+        .gap_1p5()
         .child(
             div()
                 .flex()
@@ -153,42 +145,30 @@ pub fn render_schedule_panel(
                         .text_sm()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(TEXT))
-                        .child("Schedule"),
+                        .child("⏰ Schedule"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(if enabled { SUCCESS } else { SUBTEXT }))
-                                .child(SharedString::from(status)),
-                        )
-                        .child(toggle_btn),
-                ),
+                .child(toggle_btn),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(if enabled { SUCCESS } else { SUBTEXT }))
+                .child(SharedString::from(status)),
         )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(SUBTEXT))
-                        .child("Download only between"),
-                )
+                .gap_1()
                 .child(start_field)
-                .child(div().text_xs().text_color(rgb(SUBTEXT)).child("and"))
+                .child(div().text_xs().text_color(rgb(SUBTEXT)).child("→"))
                 .child(end_field),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(rgb(SUBTEXT))
-                .child("click a field · type HH:MM · Enter applies"),
+                .child("click a field · HH:MM · Enter"),
         )
         .into_any_element()
 }

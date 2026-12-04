@@ -7,8 +7,9 @@ use super::main_window::{MainWindow, ACCENT, BG, BORDER, SUBTEXT, SURFACE, TEXT}
 use super::schedule_panel::ScheduleField;
 use crate::rpc::ai::AiDownloadOptions;
 
-/// The AI command bar (spec 001 M4): type what you want, Kiro turns it into
-/// download options, shown as a summary line and applied to the next download.
+/// The AI command bar (spec 001 M4), compact variant for the sidebar:
+/// type what you want, Kiro turns it into download options, shown as a
+/// summary line and applied to the next download.
 pub fn render_ai_bar(
     ai_input: &str,
     ai_result: Option<&str>,
@@ -17,19 +18,21 @@ pub fn render_ai_bar(
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement {
     let input_text = SharedString::from(if ai_input.is_empty() {
-        "e.g. \"8 connections, save to ~/Videos\"".to_string()
+        "e.g. \"8 conn, ~/Videos\"".to_string()
     } else {
         ai_input.to_string()
     });
 
     let ask_btn = div()
         .id("ai-ask-btn")
-        .px_4()
-        .py_2()
-        .text_sm()
+        .w_full()
+        .py_1()
+        .text_xs()
         .font_weight(gpui::FontWeight::BOLD)
         .rounded_md()
         .cursor_pointer()
+        .flex()
+        .justify_center()
         .bg(rgb(ACCENT))
         .text_color(rgb(BG))
         .when(ai_pending, |d| {
@@ -54,36 +57,30 @@ pub fn render_ai_bar(
         )
         .child(
             div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .id("ai-input")
-                        .flex_1()
-                        .h(px(36.0))
-                        .px_3()
-                        .py_2()
-                        .bg(rgb(SURFACE))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .rounded_md()
-                        .text_sm()
-                        .cursor_pointer()
-                        .text_color(rgb(if ai_input.is_empty() { SUBTEXT } else { TEXT }))
-                        .on_click(cx.listener(|this, _e, _w, _cx| {
-                            this.sched_state.focused = Some(ScheduleField::AiBar);
-                        }))
-                        .child(input_text),
-                )
-                .child(ask_btn),
-        );
+                .id("ai-input")
+                .w_full()
+                .min_h(px(30.0))
+                .px_2()
+                .py_1()
+                .bg(rgb(SURFACE))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .text_color(rgb(if ai_input.is_empty() { SUBTEXT } else { TEXT }))
+                .on_click(cx.listener(|this, _e, _w, _cx| {
+                    this.sched_state.focused = Some(ScheduleField::AiBar);
+                }))
+                .child(input_text),
+        )
+        .child(ask_btn);
 
     if let Some(result) = ai_result {
         bar = bar.child(
             div()
-                .px_3()
-                .py_2()
+                .px_2()
+                .py_1()
                 .bg(rgb(SURFACE))
                 .border_1()
                 .border_color(rgb(BORDER))
