@@ -3,7 +3,7 @@ use gpui::{
     StatefulInteractiveElement, Styled,
 };
 
-use super::main_window::{MainWindow, ACCENT, BG, BORDER, SUBTEXT, SUCCESS, SURFACE, TEXT};
+use super::main_window::{MainWindow, ACCENT, BASE, BORDER, SUBTEXT, SURFACE, TEXT};
 use crate::rpc::types::ScheduleWindow;
 use crate::rpc::Aria2Client;
 
@@ -52,8 +52,8 @@ impl ScheduleUiState {
     }
 }
 
-/// Sidebar schedule block (compact, spec 001 M3): status, enable toggle,
-/// and the two time fields.  Click a field, type "HH:MM", press Enter.
+/// Sidebar schedule block: On/Off switch, the two time fields (click a
+/// field, type "HH:MM", press Enter) and one status sentence.
 pub fn render_schedule_panel(
     client: &Aria2Client,
     sched: &ScheduleUiState,
@@ -61,21 +61,34 @@ pub fn render_schedule_panel(
 ) -> AnyElement {
     let active = client.schedule();
     let enabled = active.as_ref().map(|s| s.enabled).unwrap_or(false);
-    let status = active
+    let (w_start, w_end) = active
         .as_ref()
-        .map(|s| s.label())
-        .unwrap_or_else(|| "off".to_string());
+        .map(|s| (s.start.clone(), s.end.clone()))
+        .unwrap_or_else(|| (sched.start.clone(), sched.end.clone()));
+    let status = if enabled {
+        format!("Downloads run only between {w_start} and {w_end}")
+    } else {
+        "Runs any time".to_string()
+    };
 
-    let toggle_label = if enabled { "off" } else { "on" };
-    let toggle_btn = div()
+    let knob = div()
+        .w(px(16.0))
+        .h(px(16.0))
+        .rounded_full()
+        .bg(rgb(if enabled { BASE } else { SUBTEXT }));
+    let switch = div()
         .id("schedule-toggle")
-        .px_2()
-        .py_0p5()
-        .text_xs()
-        .rounded_md()
+        .w(px(38.0))
+        .h(px(22.0))
+        .px(px(2.0))
+        .flex()
+        .items_center()
+        .when(enabled, |d| d.justify_end())
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if enabled { ACCENT } else { BORDER }))
+        .bg(rgb(if enabled { ACCENT } else { SURFACE }))
         .cursor_pointer()
-        .bg(if enabled { rgb(SUCCESS) } else { rgb(BORDER) })
-        .text_color(if enabled { rgb(BG) } else { rgb(TEXT) })
         .hover(|s| s.opacity(0.85))
         .on_click(cx.listener(move |this, _e, _w, _cx| {
             let next = match this.client.schedule() {
@@ -91,7 +104,7 @@ pub fn render_schedule_panel(
             };
             this.client.set_schedule(next);
         }))
-        .child(toggle_label);
+        .child(knob);
 
     let field = |label: &'static str,
                  value: &str,
@@ -101,25 +114,36 @@ pub fn render_schedule_panel(
         let is_focused = focused == Some(field);
         let id = SharedString::from(format!("sched-{}", label.to_lowercase()));
         div()
-            .id(id)
-            .px_2()
-            .py_0p5()
-            .min_w(px(64.0))
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(if is_focused { ACCENT } else { BORDER }))
-            .rounded_md()
-            .cursor_pointer()
-            .text_xs()
-            .text_color(rgb(if value.is_empty() { SUBTEXT } else { TEXT }))
-            .on_click(cx.listener(move |this, _e, _w, _cx| {
-                this.sched_state.focused = Some(field);
-            }))
-            .child(SharedString::from(if value.is_empty() {
-                "HH:MM".to_string()
-            } else {
-                value.to_string()
-            }))
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_xs().text_color(rgb(SUBTEXT)).child(label))
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .h(px(34.0))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(if is_focused { ACCENT } else { BORDER }))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(rgb(if value.is_empty() { SUBTEXT } else { TEXT }))
+                    .on_click(cx.listener(move |this, _e, _w, _cx| {
+                        this.sched_state.focused = Some(field);
+                    }))
+                    .child(SharedString::from(if value.is_empty() {
+                        "HH:MM".to_string()
+                    } else {
+                        value.to_string()
+                    })),
+            )
     };
 
     let start_field = field(
@@ -134,7 +158,7 @@ pub fn render_schedule_panel(
     div()
         .flex()
         .flex_col()
-        .gap_1p5()
+        .gap_2()
         .child(
             div()
                 .flex()
@@ -142,33 +166,50 @@ pub fn render_schedule_panel(
                 .items_center()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
-                        .child("schedule"),
+                        .child("SCHEDULE"),
                 )
-                .child(toggle_btn),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(if enabled { SUCCESS } else { SUBTEXT }))
-                .child(SharedString::from(status)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(if enabled { ACCENT } else { SUBTEXT }))
+                                .child(if enabled { "On" } else { "Off" }),
+                        )
+                        .child(switch),
+                ),
         )
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap_1()
+                .items_end()
+                .gap_2()
                 .child(start_field)
-                .child(div().text_xs().text_color(rgb(SUBTEXT)).child("→"))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(34.0))
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(rgb(SUBTEXT))
+                        .child("to"),
+                )
                 .child(end_field),
         )
         .child(
             div()
+                .w_full()
                 .text_xs()
                 .text_color(rgb(SUBTEXT))
-                .child("click a field · HH:MM · Enter"),
+                .child(SharedString::from(status)),
         )
         .into_any_element()
 }

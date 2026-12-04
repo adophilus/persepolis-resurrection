@@ -23,16 +23,26 @@ pub(crate) const BG: u32 = 0x191714; // main surface
 pub(crate) const SURFACE: u32 = 0x221F1B; // cards / inputs
 pub(crate) const ACCENT: u32 = 0xE8813A; // pumpkin
 pub(crate) const SUCCESS: u32 = 0x9CC25F; // phosphor
-pub(crate) const ERROR: u32 = 0xE5534B; // blood
+pub(crate) const ERROR: u32 = 0xEC6A62; // blood
 pub(crate) const TEXT: u32 = 0xE8E0D0; // bone
-pub(crate) const SUBTEXT: u32 = 0x8F8574; // warm gray
+pub(crate) const SUBTEXT: u32 = 0xA89E8C; // warm gray
+pub(crate) const ACCENT_DIM: u32 = 0x3A2A1D; // selected / hover tint
 pub(crate) const BORDER: u32 = 0x33302A;
 
 // ── MainWindow ───────────────────────────────────────────────────────────────
 
+/// Sidebar library filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Filter {
+    All,
+    Active,
+    Done,
+}
+
 pub struct MainWindow {
     pub(crate) client: Aria2Client,
     url_input: String,
+    filter: Filter,
     focus: FocusHandle,
     /// Cached snapshot list, refreshed every poll tick.
     downloads: Vec<ProgressSnapshot>,
@@ -87,6 +97,7 @@ impl MainWindow {
         Self {
             client,
             url_input: String::new(),
+            filter: Filter::All,
             focus,
             downloads: Vec::new(),
             sched_state: ScheduleUiState {
@@ -137,21 +148,22 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let url_input = self.url_input.clone();
-        let downloads = self.downloads.clone();
+        let all_downloads = self.downloads.clone();
         let focus = self.focus.clone();
+        let filter = self.filter;
         // Responsive: hide the sidebar on narrow windows (gpui re-renders on
         // resize, so this acts as a breakpoint).
         let show_sidebar = window.viewport_size().width > px(760.0);
 
-        let active_n = downloads
+        let active_n = all_downloads
             .iter()
             .filter(|s| s.status == JobState::Active)
             .count();
-        let done_n = downloads
+        let done_n = all_downloads
             .iter()
             .filter(|s| s.status == JobState::Complete)
             .count();
-        let total_speed: u64 = downloads
+        let total_speed: u64 = all_downloads
             .iter()
             .filter(|s| s.status == JobState::Active)
             .map(|s| s.download_speed)
@@ -159,8 +171,94 @@ impl Render for MainWindow {
         let speed_str = if active_n > 0 {
             format_bytes_per_sec(total_speed)
         } else {
-            "idle".to_string()
+            "0 B/s".to_string()
         };
+        let all_n = all_downloads.len();
+        let downloads: Vec<ProgressSnapshot> = all_downloads
+            .into_iter()
+            .filter(|s| match filter {
+                Filter::All => true,
+                Filter::Active => s.status == JobState::Active,
+                Filter::Done => s.status == JobState::Complete,
+            })
+            .collect();
+
+        let filter_row = |id: &'static str,
+                          label: &'static str,
+                          count: usize,
+                          which: Filter,
+                          cx: &mut Context<Self>| {
+            let selected = filter == which;
+            div()
+                .id(id)
+                .w_full()
+                .h(px(34.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded_lg()
+                .text_sm()
+                .cursor_pointer()
+                .when(selected, |d| {
+                    d.bg(rgb(ACCENT_DIM))
+                        .text_color(rgb(TEXT))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .when(!selected, |d| {
+                    d.text_color(rgb(SUBTEXT))
+                        .hover(|s| s.text_color(rgb(TEXT)))
+                })
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    this.filter = which;
+                    cx.notify();
+                }))
+                .child(label)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(SUBTEXT))
+                        .child(SharedString::from(count.to_string())),
+                )
+        };
+        let filters = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label("LIBRARY"))
+            .child(filter_row("filter-all", "All", all_n, Filter::All, cx))
+            .child(filter_row(
+                "filter-active",
+                "Active",
+                active_n,
+                Filter::Active,
+                cx,
+            ))
+            .child(filter_row("filter-done", "Done", done_n, Filter::Done, cx));
+
+        let stat = |label: &'static str, value: String, color: u32| {
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(SUBTEXT))
+                        .child(label.to_uppercase()),
+                )
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(color))
+                        .child(SharedString::from(value)),
+                )
+        };
+
+        let ai_focused = self.sched_state.focused == Some(ScheduleField::AiBar);
 
         div()
             .id("root")
@@ -235,12 +333,15 @@ impl Render for MainWindow {
             .when(show_sidebar, |d| {
                 d.child(
                     div()
-                        .w(px(190.0))
+                        .w(px(230.0))
+                        .flex_none()
                         .h_full()
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        .p_3()
+                        .gap_5()
+                        .px_4()
+                        .py_5()
+                        .bg(rgb(BASE))
                         .border_r_1()
                         .border_color(rgb(BORDER))
                         // Brand
@@ -248,39 +349,28 @@ impl Render for MainWindow {
                             div()
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .text_xl()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(rgb(ACCENT))
-                                        .child("▲ Persepolis"),
+                                        .child("Persepolis"),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(rgb(SUBTEXT))
-                                        .child("☠ resurrected · Kiroween 2026"),
+                                        .child("resurrected · Kiroween 2026"),
                                 ),
                         )
+                        .child(filters)
                         .child(divider())
-                        // Filters
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(filter_row("↓ all ", &downloads.len().to_string(), true))
-                                .child(filter_row("~ active ", &active_n.to_string(), false))
-                                .child(filter_row("☠ done ", &done_n.to_string(), false)),
-                        )
-                        .child(divider())
-                        // Schedule
                         .child(render_schedule_panel(&self.client, &self.sched_state, cx))
                         .child(divider())
-                        // AI bar
                         .child(render_ai_bar(
                             &self.ai_input,
                             self.ai_result.as_deref(),
                             self.ai_options.as_ref(),
                             self.ai_pending,
+                            ai_focused,
                             cx,
                         ))
                         .child(div().flex_1())
@@ -301,30 +391,30 @@ impl Render for MainWindow {
                     .min_w(px(0.0))
                     .h_full()
                     .bg(rgb(BG))
-                    .p_4()
-                    .gap_3()
-                    // Header: title + live counters
+                    .px_6()
+                    .py_5()
+                    .gap_4()
+                    // Header: title + live stats
                     .child(
                         div()
                             .flex()
                             .justify_between()
-                            .items_center()
+                            .items_end()
+                            .gap_4()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(SUBTEXT))
-                                    .child("Download Manager"),
+                                    .text_size(px(22.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("Downloads"),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .gap_3()
-                                    .text_xs()
-                                    .text_color(rgb(SUBTEXT))
-                                    .child(SharedString::from(format!("↓ {}", speed_str)))
-                                    .child(SharedString::from(format!("{} active", active_n)))
-                                    .child(SharedString::from(format!("{} done", done_n))),
+                                    .gap_6()
+                                    .child(stat("Speed", speed_str, ACCENT))
+                                    .child(stat("Running", active_n.to_string(), TEXT))
+                                    .child(stat("Done", done_n.to_string(), TEXT)),
                             ),
                     )
                     // URL toolbar
@@ -337,13 +427,15 @@ impl Render for MainWindow {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .h(px(38.0))
+                                    .h(px(40.0))
                                     .px_3()
-                                    .py_2()
+                                    .flex()
+                                    .items_center()
+                                    .overflow_hidden()
                                     .bg(rgb(SURFACE))
                                     .border_1()
                                     .border_color(rgb(BORDER))
-                                    .rounded_md()
+                                    .rounded_lg()
                                     .text_sm()
                                     .text_color(if url_input.is_empty() {
                                         rgb(SUBTEXT)
@@ -351,7 +443,7 @@ impl Render for MainWindow {
                                         rgb(TEXT)
                                     })
                                     .child(if url_input.is_empty() {
-                                        SharedString::from("Paste or type a URL, then press Enter…")
+                                        SharedString::from("Paste a URL and press Enter")
                                     } else {
                                         SharedString::from(url_input.clone())
                                     }),
@@ -359,13 +451,15 @@ impl Render for MainWindow {
                             .child(
                                 div()
                                     .id("add-btn")
-                                    .px_4()
-                                    .py_2()
+                                    .h(px(40.0))
+                                    .px_5()
+                                    .flex()
+                                    .items_center()
                                     .bg(rgb(ACCENT))
                                     .text_color(rgb(BG))
                                     .text_sm()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .rounded_md()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .rounded_lg()
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.85))
                                     .on_click(cx.listener(|this, _event, _window, _cx| {
@@ -384,17 +478,27 @@ impl Render for MainWindow {
                             ),
                     )
                     // Download list
-                    .child(div().flex().flex_col().gap_2().flex_1().children(
-                        if downloads.is_empty() {
-                            vec![empty_state().into_any_element()]
-                        } else {
-                            let client = self.client.clone();
-                            downloads
-                                .into_iter()
-                                .map(|snap| render_job_row(snap, client.clone()).into_any_element())
-                                .collect()
-                        },
-                    )),
+                    .child(
+                        div()
+                            .id("download-list")
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .children(if downloads.is_empty() {
+                                vec![empty_state().into_any_element()]
+                            } else {
+                                let client = self.client.clone();
+                                downloads
+                                    .into_iter()
+                                    .map(|snap| {
+                                        render_job_row(snap, client.clone()).into_any_element()
+                                    })
+                                    .collect()
+                            }),
+                    ),
             )
     }
 }
@@ -405,26 +509,16 @@ fn divider() -> impl IntoElement {
     div().h(px(1.0)).w_full().bg(rgb(BORDER))
 }
 
-fn filter_row(label: &str, count: &str, active: bool) -> impl IntoElement {
+fn section_label(text: &'static str) -> impl IntoElement {
     div()
-        .flex()
-        .justify_between()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_sm()
-        .when(active, |d| {
-            d.bg(rgb(SURFACE))
-                .text_color(rgb(TEXT))
-                .font_weight(gpui::FontWeight::MEDIUM)
-        })
-        .when(!active, |d| d.text_color(rgb(SUBTEXT)))
-        .child(SharedString::from(label.to_string()))
-        .child(SharedString::from(count.to_string()))
+        .pb_1()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
+        .child(text)
 }
 
 fn empty_state() -> impl IntoElement {
-    let dim = rgb(SUBTEXT);
     div()
         .flex()
         .flex_col()
@@ -432,16 +526,19 @@ fn empty_state() -> impl IntoElement {
         .justify_center()
         .flex_1()
         .gap_1()
-        .text_color(dim)
-        .child(div().text_base().child("˚ ✦ ˚"))
-        .child(div().text_base().child(" (\\____/)"))
         .child(
             div()
-                .text_base()
-                .child(" ( -ᴥ- )  nothing in the graveyard"),
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child("Nothing downloading yet"),
         )
-        .child(div().text_base().child(" /|    |\\  add a URL above"))
-        .child(div().text_base().child("  \"  \"    to resurrect one"))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(SUBTEXT))
+                .child("Paste a link above — direct URLs, or video links via yt-dlp."),
+        )
 }
 
 // ── Job row ──────────────────────────────────────────────────────────────────
@@ -449,7 +546,6 @@ fn empty_state() -> impl IntoElement {
 fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoElement {
     let pct = (snap.fraction() * 100.0) as u32;
     let speed = snap.speed_str();
-    let eta = snap.eta_secs().map(format_eta).unwrap_or_default();
 
     let filename: String = snap
         .filename
@@ -457,14 +553,19 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
         .next()
         .unwrap_or(&snap.filename)
         .chars()
-        .take(60)
+        .take(120)
         .collect();
 
     let state_color = match snap.status {
-        JobState::Active => rgb(SUCCESS),
-        JobState::Complete => rgb(ACCENT),
-        JobState::Error => rgb(ERROR),
-        _ => rgb(SUBTEXT),
+        JobState::Active => ACCENT,
+        JobState::Complete => SUCCESS,
+        JobState::Error => ERROR,
+        _ => SUBTEXT,
+    };
+    let bar_color = match snap.status {
+        JobState::Active => ACCENT,
+        JobState::Complete => SUCCESS,
+        _ => SUBTEXT,
     };
 
     let state_label = snap.status.label();
@@ -477,182 +578,225 @@ fn render_job_row(snap: ProgressSnapshot, client: Aria2Client) -> impl IntoEleme
         .unwrap_or_else(|| "download failed".to_string());
 
     let bytes = format!(
-        "{}/{}",
+        "{} of {}",
         format_bytes(snap.completed_bytes),
         format_bytes(snap.total_bytes)
     );
-    let stats_line = match status {
-        JobState::Complete => format!("✦ resurrected · {}", format_bytes(snap.total_bytes)),
+    // Stats parts; the first is emphasised.
+    let mut stats: Vec<String> = vec![format!("{pct}%")];
+    match status {
+        JobState::Complete => stats.push(format_bytes(snap.total_bytes)),
         JobState::Active => {
-            let mut parts = vec![format!("{pct}%"), bytes.clone()];
-            if !speed.is_empty() {
-                parts.push(speed.clone());
-            }
-            if !eta.is_empty() {
-                parts.push(format!("ETA {eta}"));
-            }
-            parts.push(format!("{conn} conn"));
-            parts.join(" · ")
+            stats.push(bytes);
+            stats.push(speed);
+            stats.push(format!("ETA {}", snap.eta_str()));
+            stats.push(format!("{conn} connections"));
         }
-        JobState::Paused => format!("{pct}% · {bytes} · paused"),
-        JobState::Error => "download failed".to_string(),
-        _ => format!("{pct}% · {bytes}"),
-    };
+        _ => stats.push(bytes),
+    }
+
+    let chip = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .h(px(20.0))
+        .px_2()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(state_color))
+        .child(
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(rgb(state_color)),
+        )
+        .child(state_label);
+
+    let buttons = div()
+        .flex_none()
+        .flex()
+        .gap_2()
+        // Pause button – only show if active
+        .when(status == JobState::Active, |d| {
+            let gid_pause = gid.clone();
+            let client_pause = client.clone();
+            d.child(
+                div()
+                    .id(SharedString::from(format!("pause-{}", gid_pause)))
+                    .h(px(30.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_color(rgb(TEXT))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(SUBTEXT)))
+                    .on_click(move |_event, _window, _cx| {
+                        client_pause.pause(gid_pause.clone());
+                    })
+                    .child("Pause"),
+            )
+        })
+        // Resume button – only show if paused
+        .when(status == JobState::Paused, |d| {
+            let gid_resume = gid.clone();
+            let client_resume = client.clone();
+            d.child(
+                div()
+                    .id(SharedString::from(format!("resume-{}", gid_resume)))
+                    .h(px(30.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_1()
+                    .border_color(rgb(ACCENT))
+                    .text_color(rgb(ACCENT))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ACCENT_DIM)))
+                    .on_click(move |_event, _window, _cx| {
+                        client_resume.resume(gid_resume.clone());
+                    })
+                    .child("Resume"),
+            )
+        })
+        // Remove button – ghost; always present unless complete
+        .when(status != JobState::Complete, |d| {
+            let gid_remove = gid.clone();
+            let client_remove = client.clone();
+            d.child(
+                div()
+                    .id(SharedString::from(format!("remove-{}", gid_remove)))
+                    .h(px(30.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_color(rgb(SUBTEXT))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(ERROR)).border_color(rgb(ERROR)))
+                    .on_click(move |_event, _window, _cx| {
+                        client_remove.remove(gid_remove.clone());
+                    })
+                    .child("Remove"),
+            )
+        });
 
     div()
+        .w_full()
         .flex()
-        .flex_row()
-        .gap_2()
+        .flex_col()
+        .gap_3()
+        .p(px(14.0))
         .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(BORDER))
-        .rounded_md()
-        .overflow_hidden()
-        // State stripe
-        .child(div().w(px(3.0)).bg(state_color))
+        .rounded_lg()
+        // Filename + chip + controls
         .child(
             div()
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_w(px(0.0))
-                .p_2()
-                // Filename + state badge + controls
+                .justify_between()
+                .items_center()
+                .gap_3()
                 .child(
                     div()
                         .flex()
-                        .justify_between()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .items_center()
+                        .gap_2()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT))
-                                        .child(SharedString::from(filename)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(state_color)
-                                        .child(state_label),
-                                ),
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT))
+                                .child(SharedString::from(filename)),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                // Pause button – only show if active
-                                .when(status == JobState::Active, |d| {
-                                    let gid_pause = gid.clone();
-                                    let client_pause = client.clone();
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!("pause-{}", gid_pause)))
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(BORDER))
-                                            .text_color(rgb(TEXT))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(0x585B70)))
-                                            .on_click(move |_event, _window, _cx| {
-                                                client_pause.pause(gid_pause.clone());
-                                            })
-                                            .child("⏸ Pause"),
-                                    )
-                                })
-                                // Resume button – only show if paused
-                                .when(status == JobState::Paused, |d| {
-                                    let gid_resume = gid.clone();
-                                    let client_resume = client.clone();
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "resume-{}",
-                                                gid_resume
-                                            )))
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(SUCCESS))
-                                            .text_color(rgb(BG))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.85))
-                                            .on_click(move |_event, _window, _cx| {
-                                                client_resume.resume(gid_resume.clone());
-                                            })
-                                            .child("▶ Resume"),
-                                    )
-                                })
-                                // Remove button – always present unless complete
-                                .when(status != JobState::Complete, |d| {
-                                    let gid_remove = gid.clone();
-                                    let client_remove = client.clone();
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "remove-{}",
-                                                gid_remove
-                                            )))
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .bg(rgb(ERROR))
-                                            .text_color(rgb(TEXT))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.85))
-                                            .on_click(move |_event, _window, _cx| {
-                                                client_remove.remove(gid_remove.clone());
-                                            })
-                                            .child("✕ Remove"),
-                                    )
-                                }),
-                        ),
+                        .child(chip),
                 )
+                .child(buttons),
+        )
+        .when(status != JobState::Error, |d| {
+            d
                 // Progress bar
                 .child(
                     div()
-                        .h(px(5.0))
+                        .h(px(6.0))
                         .w_full()
                         .bg(rgb(BORDER))
                         .rounded_full()
+                        .overflow_hidden()
                         .child(
                             div()
                                 .h_full()
                                 .rounded_full()
-                                .bg(state_color)
+                                .bg(rgb(bar_color))
                                 .w(gpui::relative(snap.fraction())),
                         ),
                 )
-                // Stats (w_full lets long lines wrap instead of clipping)
-                .child(
-                    div()
-                        .w_full()
-                        .text_xs()
-                        .text_color(rgb(SUBTEXT))
-                        .child(SharedString::from(stats_line)),
-                )
-                // aria2's error line, surfaced instead of failing silently (issue #1131)
-                .when(status == JobState::Error, |d| {
-                    d.child(
+                // Stats (w_full + wrap lets long lines wrap instead of clipping)
+                .child(div().w_full().flex().flex_wrap().gap_x_3().children(
+                    stats.into_iter().enumerate().map(|(i, part)| {
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if i == 0 { TEXT } else { SUBTEXT }))
+                            .when(i == 0, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                            .child(SharedString::from(part))
+                    }),
+                ))
+        })
+        // aria2's error text, surfaced instead of failing silently (issue #1131)
+        .when(status == JobState::Error, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
                         div()
                             .w_full()
-                            .text_xs()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(ERROR))
-                            .child(SharedString::from(format!("⚠ {error_msg}"))),
+                            .child("Download failed"),
                     )
-                }),
-        )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2p5()
+                            .py_2()
+                            .bg(rgb(BASE))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .text_xs()
+                            .line_clamp(2)
+                            .text_color(rgb(SUBTEXT))
+                            .child(SharedString::from(error_msg)),
+                    ),
+            )
+        })
 }
 
 // ── Utilities ────────────────────────────────────────────────────────────────
@@ -672,16 +816,6 @@ fn format_bytes(b: u64) -> String {
         format!("{:.0} KB", b as f64 / K as f64)
     } else {
         format!("{b} B")
-    }
-}
-
-fn format_eta(secs: u64) -> String {
-    if secs >= 3600 {
-        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
-    } else if secs >= 60 {
-        format!("{}m {:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{secs}s")
     }
 }
 

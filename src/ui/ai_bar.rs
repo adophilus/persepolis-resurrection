@@ -3,18 +3,19 @@ use gpui::{
     StatefulInteractiveElement, Styled,
 };
 
-use super::main_window::{MainWindow, ACCENT, BG, BORDER, SUBTEXT, SURFACE, TEXT};
+use super::main_window::{MainWindow, ACCENT, BASE, BORDER, SUBTEXT, SUCCESS, SURFACE, TEXT};
 use super::schedule_panel::ScheduleField;
 use crate::rpc::ai::AiDownloadOptions;
 
 /// The AI command bar (spec 001 M4), compact variant for the sidebar:
 /// type what you want, Kiro turns it into download options, shown as a
-/// summary line and applied to the next download.
+/// small key/value card and applied to the next download.
 pub fn render_ai_bar(
     ai_input: &str,
     ai_result: Option<&str>,
     ai_options: Option<&AiDownloadOptions>,
     ai_pending: bool,
+    focused: bool,
     cx: &mut Context<MainWindow>,
 ) -> impl IntoElement {
     let input_text = SharedString::from(if ai_input.is_empty() {
@@ -26,15 +27,16 @@ pub fn render_ai_bar(
     let ask_btn = div()
         .id("ai-ask-btn")
         .w_full()
-        .py_1()
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .rounded_md()
+        .h(px(34.0))
+        .text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .rounded_lg()
         .cursor_pointer()
         .flex()
+        .items_center()
         .justify_center()
         .bg(rgb(ACCENT))
-        .text_color(rgb(BG))
+        .text_color(rgb(BASE))
         .when(ai_pending, |d| {
             d.opacity(0.5).cursor_default().bg(rgb(BORDER))
         })
@@ -50,22 +52,22 @@ pub fn render_ai_bar(
         .gap_2()
         .child(
             div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
-                .child("✦ Ask Kiro"),
+                .child("ASK KIRO"),
         )
         .child(
             div()
                 .id("ai-input")
                 .w_full()
-                .min_h(px(30.0))
+                .min_h(px(34.0))
                 .px_2()
-                .py_1()
+                .py_2()
                 .bg(rgb(SURFACE))
                 .border_1()
-                .border_color(rgb(BORDER))
-                .rounded_md()
+                .border_color(rgb(if focused { ACCENT } else { BORDER }))
+                .rounded_lg()
                 .text_xs()
                 .cursor_pointer()
                 .text_color(rgb(if ai_input.is_empty() { SUBTEXT } else { TEXT }))
@@ -76,30 +78,52 @@ pub fn render_ai_bar(
         )
         .child(ask_btn);
 
-    if let Some(result) = ai_result {
-        bar = bar.child(
-            div()
-                .px_2()
-                .py_1()
-                .bg(rgb(SURFACE))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .rounded_md()
-                .text_xs()
-                .text_color(rgb(SUBTEXT))
-                .child(SharedString::from(result.to_string())),
-        );
-    }
-
-    if let Some(opts) = ai_options {
-        if !opts.is_empty() {
+    match ai_options.filter(|o| !o.is_empty()) {
+        Some(opts) => {
+            let row = |k: &'static str, v: Option<String>| {
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_3()
+                    .text_xs()
+                    .child(div().flex_none().text_color(rgb(SUBTEXT)).child(k))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_color(rgb(if v.is_some() { SUCCESS } else { SUBTEXT }))
+                            .child(SharedString::from(v.unwrap_or_else(|| "—".to_string()))),
+                    )
+            };
             bar = bar.child(
                 div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(if ai_pending { SUBTEXT } else { ACCENT }))
-                    .child(SharedString::from(format!("→ {}", opts.summary()))),
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .px_3()
+                    .py_2()
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded_lg()
+                    .child(row("Connections", opts.connections.map(|c| c.to_string())))
+                    .child(row("Folder", opts.folder.clone()))
+                    .child(row("Filename", opts.filename.clone())),
             );
+            bar = bar.child(div().w_full().text_xs().text_color(rgb(SUBTEXT)).child(
+                SharedString::from(format!("Applies to the next download: {}", opts.summary())),
+            ));
+        }
+        None => {
+            if let Some(result) = ai_result {
+                bar = bar.child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(rgb(SUBTEXT))
+                        .child(SharedString::from(result.to_string())),
+                );
+            }
         }
     }
 

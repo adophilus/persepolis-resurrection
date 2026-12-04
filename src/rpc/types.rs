@@ -125,6 +125,16 @@ impl ProgressSnapshot {
         let remaining = self.total_bytes.saturating_sub(self.completed_bytes);
         Some(remaining / self.download_speed)
     }
+
+    /// ETA as text ("2h 05m", "3m 07s", "42s"), or "—" when unknown.
+    pub fn eta_str(&self) -> String {
+        match self.eta_secs() {
+            None => "—".to_string(),
+            Some(s) if s >= 3600 => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+            Some(s) if s >= 60 => format!("{}m {:02}s", s / 60, s % 60),
+            Some(s) => format!("{s}s"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,5 +272,32 @@ fn format_bytes_per_sec(bps: u64) -> String {
         format!("{:.1} KB/s", bps as f64 / K as f64)
     } else {
         format!("{} B/s", bps)
+    }
+}
+
+#[cfg(test)]
+mod eta_tests {
+    use super::*;
+
+    fn snap(total: u64, done: u64, speed: u64) -> ProgressSnapshot {
+        ProgressSnapshot {
+            gid: "g".into(),
+            status: JobState::Active,
+            filename: String::new(),
+            total_bytes: total,
+            completed_bytes: done,
+            download_speed: speed,
+            connections: 1,
+            error_message: None,
+        }
+    }
+
+    #[test]
+    fn eta_formats() {
+        assert_eq!(snap(1000, 0, 0).eta_str(), "—");
+        assert_eq!(snap(0, 0, 10).eta_str(), "—");
+        assert_eq!(snap(420, 0, 10).eta_str(), "42s");
+        assert_eq!(snap(1870, 0, 10).eta_str(), "3m 07s");
+        assert_eq!(snap(75_000, 0, 10).eta_str(), "2h 05m");
     }
 }
