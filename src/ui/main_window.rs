@@ -1,20 +1,22 @@
 use std::time::Duration;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, size, App, Bounds, Context, Entity, InteractiveElement,
+    IntoElement, KeyBinding, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBounds, WindowOptions,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::Root;
 
 use crate::rpc::ai::AiDownloadOptions;
 use crate::rpc::types::{JobState, ScheduleWindow};
 use crate::rpc::{Aria2Client, ProgressSnapshot};
 use crate::ui::ai_bar::render_ai_bar;
-use crate::ui::schedule_panel::{render_schedule_panel, ScheduleField, ScheduleUiState};
+use crate::ui::schedule_panel::render_schedule_panel;
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
-actions!(persepolis, [SubmitUrl, BackspaceChar, Quit]);
+actions!(persepolis, [Quit]);
 
 // ── Colour palette (resurrected-terminal base) ──────────────────────────────────
 
@@ -41,30 +43,24 @@ pub(crate) enum Filter {
 
 pub struct MainWindow {
     pub(crate) client: Aria2Client,
-    url_input: String,
+    url_state: Entity<InputState>,
     filter: Filter,
-    focus: FocusHandle,
     /// Cached snapshot list, refreshed every poll tick.
     downloads: Vec<ProgressSnapshot>,
-    /// Schedule panel edit state (spec 001 M3).
-    pub(crate) sched_state: ScheduleUiState,
+    /// Schedule panel time fields (spec 001 M3).
+    pub(crate) start_state: Entity<InputState>,
+    pub(crate) end_state: Entity<InputState>,
     /// AI command bar state (spec 001 M4).
-    pub(crate) ai_input: String,
+    pub(crate) ai_state: Entity<InputState>,
     pub(crate) ai_result: Option<String>,
     pub(crate) ai_options: Option<AiDownloadOptions>,
     pub(crate) ai_pending: bool,
-}
-
-impl Focusable for MainWindow {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
+    /// Input event subscriptions; dropping them would silence Enter/blur.
+    _subs: Vec<Subscription>,
 }
 
 impl MainWindow {
-    pub fn new(client: Aria2Client, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-
+    pub fn new(client: Aria2Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Poll aria2 progress every 500ms and trigger a UI redraw.
         {
             let client = client.clone();
@@ -94,22 +90,105 @@ impl MainWindow {
             .map(|s| (s.start, s.end))
             .unwrap_or_else(|| ("22:00".to_string(), "06:00".to_string()));
 
+        let url_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste a URL and press Enter"));
+        let ai_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. \"8 conn, ~/Videos\""));
+        let start_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("HH:MM")
+                .default_value(sched_start)
+        });
+        let end_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("HH:MM")
+                .default_value(sched_end)
+        });
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &url_state,
+            window,
+            |this, _s, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.submit_url(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ai_state,
+            window,
+            |this, _s, ev: &InputEvent, _window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.dispatch_ask(cx);
+                }
+            },
+        ));
+        for state in [&start_state, &end_state] {
+            subs.push(
+                cx.subscribe_in(state, window, |this, _s, ev: &InputEvent, _window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.apply_schedule(cx);
+                    }
+                }),
+            );
+        }
+
+        url_state.update(cx, |s, cx| s.focus(window, cx));
+
         Self {
             client,
-            url_input: String::new(),
+            url_state,
             filter: Filter::All,
-            focus,
             downloads: Vec::new(),
-            sched_state: ScheduleUiState {
-                start: sched_start,
-                end: sched_end,
-                focused: None,
-            },
-            ai_input: String::new(),
+            start_state,
+            end_state,
+            ai_state,
             ai_result: None,
             ai_options: None,
             ai_pending: false,
+            _subs: subs,
         }
+    }
+
+    /// Add the URL typed in the URL box (if any) and clear the box.
+    pub(crate) fn submit_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.url_state.read(cx).value().trim().to_string();
+        if !url.is_empty() {
+            let options = self
+                .ai_options
+                .as_ref()
+                .map(|o| o.to_aria2_options())
+                .unwrap_or_else(|| serde_json::json!({}));
+            self.client.add_uri(url, options);
+            self.url_state
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Apply the two time fields as the schedule window when both parse.
+    pub(crate) fn apply_schedule(&mut self, cx: &mut Context<Self>) {
+        let start = self.start_state.read(cx).value().trim().to_string();
+        let end = self.end_state.read(cx).value().trim().to_string();
+        if ScheduleWindow::parse_hhmm(&start).is_some()
+            && ScheduleWindow::parse_hhmm(&end).is_some()
+        {
+            let enabled = self.client.schedule().map(|s| s.enabled).unwrap_or(true);
+            let unchanged = self
+                .client
+                .schedule()
+                .map(|s| s.start == start && s.end == end)
+                .unwrap_or(false);
+            if !unchanged {
+                self.client.set_schedule(Some(ScheduleWindow {
+                    enabled,
+                    start,
+                    end,
+                }));
+            }
+        }
+        cx.notify();
     }
 
     /// Send the AI bar's text to kiro-cli and surface parsed options.
@@ -117,7 +196,7 @@ impl MainWindow {
         if self.ai_pending {
             return;
         }
-        let prompt = self.ai_input.trim().to_string();
+        let prompt = self.ai_state.read(cx).value().trim().to_string();
         if prompt.is_empty() {
             return;
         }
@@ -147,10 +226,7 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let url_input = self.url_input.clone();
         let all_downloads = self.downloads.clone();
-        let focus = self.focus.clone();
-        let url_focus = self.focus.clone();
         let filter = self.filter;
         // Responsive: hide the sidebar on narrow windows (gpui re-renders on
         // resize, so this acts as a breakpoint).
@@ -259,76 +335,11 @@ impl Render for MainWindow {
                 )
         };
 
-        let ai_focused = self.sched_state.focused == Some(ScheduleField::AiBar);
-
         div()
             .id("root")
             .key_context("persepolis")
-            .track_focus(&focus)
-            .on_action(cx.listener(|this, _: &SubmitUrl, _window, cx| {
-                // Enter in a schedule field applies the window instead of adding.
-                if this.sched_state.focused == Some(ScheduleField::AiBar) {
-                    this.dispatch_ask(cx);
-                    this.sched_state.focused = None;
-                    cx.notify();
-                    return;
-                }
-                if this.sched_state.focused.is_some() {
-                    let start = this.sched_state.start.trim().to_string();
-                    let end = this.sched_state.end.trim().to_string();
-                    if ScheduleWindow::parse_hhmm(&start).is_some()
-                        && ScheduleWindow::parse_hhmm(&end).is_some()
-                    {
-                        this.client.set_schedule(Some(ScheduleWindow {
-                            enabled: true,
-                            start,
-                            end,
-                        }));
-                    }
-                    this.sched_state.focused = None;
-                    cx.notify();
-                    return;
-                }
-                let url = this.url_input.trim().to_string();
-                if !url.is_empty() {
-                    let options = this
-                        .ai_options
-                        .as_ref()
-                        .map(|o| o.to_aria2_options())
-                        .unwrap_or_else(|| serde_json::json!({}));
-                    this.client.add_uri(url, options);
-                    this.url_input.clear();
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &BackspaceChar, _window, cx| {
-                if this.sched_state.focused == Some(ScheduleField::AiBar) {
-                    this.ai_input.pop();
-                } else if this.sched_state.focused.is_some() {
-                    this.sched_state.pop_char();
-                } else {
-                    this.url_input.pop();
-                }
-                cx.notify();
-            }))
             .on_action(cx.listener(|_this, _: &Quit, _window, cx| {
                 cx.quit();
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                // Capture printable characters into whichever field owns input.
-                let key = &event.keystroke.key;
-                if key.chars().count() == 1 && !event.keystroke.modifiers.control {
-                    if let Some(ch) = key.chars().next() {
-                        if !ch.is_control() {
-                            match this.sched_state.focused {
-                                Some(ScheduleField::AiBar) => this.ai_input.push(ch),
-                                Some(_) => this.sched_state.push_char(ch),
-                                None => this.url_input.push(ch),
-                            }
-                            cx.notify();
-                        }
-                    }
-                }
             }))
             .flex()
             .flex_row()
@@ -369,14 +380,18 @@ impl Render for MainWindow {
                         )
                         .child(filters)
                         .child(divider())
-                        .child(render_schedule_panel(&self.client, &self.sched_state, cx))
+                        .child(render_schedule_panel(
+                            &self.client,
+                            &self.start_state,
+                            &self.end_state,
+                            cx,
+                        ))
                         .child(divider())
                         .child(render_ai_bar(
-                            &self.ai_input,
+                            &self.ai_state,
                             self.ai_result.as_deref(),
                             self.ai_options.as_ref(),
                             self.ai_pending,
-                            ai_focused,
                             cx,
                         ))
                         .child(div().flex_1())
@@ -441,29 +456,14 @@ impl Render for MainWindow {
                                     .overflow_hidden()
                                     .bg(rgb(SURFACE))
                                     .border_1()
-                                    .border_color(rgb(if self.sched_state.focused.is_none() {
-                                        ACCENT
-                                    } else {
-                                        BORDER
-                                    }))
-                                    .cursor_text()
-                                    .on_click(cx.listener(move |this, _e, window, cx| {
-                                        this.sched_state.focused = None;
-                                        window.focus(&url_focus);
-                                        cx.notify();
-                                    }))
+                                    .border_color(rgb(ACCENT))
                                     .rounded_lg()
                                     .text_sm()
-                                    .text_color(if url_input.is_empty() {
-                                        rgb(SUBTEXT)
-                                    } else {
-                                        rgb(TEXT)
-                                    })
-                                    .child(if url_input.is_empty() {
-                                        SharedString::from("Paste a URL and press Enter")
-                                    } else {
-                                        SharedString::from(url_input.clone())
-                                    }),
+                                    .child(
+                                        Input::new(&self.url_state)
+                                            .appearance(false)
+                                            .bordered(false),
+                                    ),
                             )
                             .child(
                                 div()
@@ -479,17 +479,8 @@ impl Render for MainWindow {
                                     .rounded_lg()
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.85))
-                                    .on_click(cx.listener(|this, _event, _window, _cx| {
-                                        let url = this.url_input.trim().to_string();
-                                        if !url.is_empty() {
-                                            let options = this
-                                                .ai_options
-                                                .as_ref()
-                                                .map(|o| o.to_aria2_options())
-                                                .unwrap_or_else(|| serde_json::json!({}));
-                                            this.client.add_uri(url, options);
-                                            this.url_input.clear();
-                                        }
+                                    .on_click(cx.listener(|this, _event, window, cx| {
+                                        this.submit_url(window, cx);
                                     }))
                                     .child("Add Download"),
                             ),
@@ -853,13 +844,9 @@ fn format_bytes_per_sec(bps: u64) -> String {
 
 // ── Window opener ────────────────────────────────────────────────────────────
 
-pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle<MainWindow> {
+pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle<Root> {
     // Register key bindings at the application level.
-    cx.bind_keys([
-        KeyBinding::new("enter", SubmitUrl, Some("persepolis")),
-        KeyBinding::new("backspace", BackspaceChar, Some("persepolis")),
-        KeyBinding::new("ctrl-q", Quit, Some("persepolis")),
-    ]);
+    cx.bind_keys([KeyBinding::new("ctrl-q", Quit, Some("persepolis"))]);
 
     let bounds = Bounds::centered(None, size(px(900.0), px(640.0)), cx);
     cx.open_window(
@@ -873,12 +860,10 @@ pub fn open_main_window(client: Aria2Client, cx: &mut App) -> gpui::WindowHandle
             ..Default::default()
         },
         |window, cx| {
-            let view = cx.new(|cx| MainWindow::new(client, cx));
-            // Focus the root handle, or the window never receives key events
-            // (URL entry, bindings) — first-launch bug caught on zenith.
-            let handle = view.read(cx).focus_handle(cx);
-            handle.focus(window);
-            view
+            // MainWindow::new focuses the URL input so key events (typing,
+            // ctrl-q) reach the window on first launch.
+            let view = cx.new(|cx| MainWindow::new(client, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
         },
     )
     .expect("failed to open main window")

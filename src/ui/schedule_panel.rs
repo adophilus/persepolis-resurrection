@@ -1,62 +1,19 @@
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, Context, Focusable, InteractiveElement, IntoElement,
+    div, prelude::*, px, rgb, AnyElement, Context, Entity, InteractiveElement, IntoElement,
     SharedString, StatefulInteractiveElement, Styled,
 };
+use gpui_component::input::{Input, InputState};
 
 use super::main_window::{MainWindow, ACCENT, BASE, BORDER, SUBTEXT, SURFACE, TEXT};
 use crate::rpc::types::ScheduleWindow;
 use crate::rpc::Aria2Client;
 
-/// Which field is being typed into (None = URL input owns the keys).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScheduleField {
-    Start,
-    End,
-    /// The AI command bar (spec 001 M4): keyboard input routes to `ai_input`.
-    AiBar,
-}
-
-/// Local edit state for the schedule panel's two time fields.
-#[derive(Debug, Default)]
-pub struct ScheduleUiState {
-    pub start: String,
-    pub end: String,
-    pub focused: Option<ScheduleField>,
-}
-
-impl ScheduleUiState {
-    /// Push a character into the focused schedule field, capped at "HH:MM".
-    /// The AI bar owns free-form text and is routed separately.
-    pub fn push_char(&mut self, ch: char) {
-        let field = match self.focused {
-            Some(ScheduleField::Start) => &mut self.start,
-            Some(ScheduleField::End) => &mut self.end,
-            _ => return,
-        };
-        let ok = ch.is_ascii_digit() || (ch == ':' && field.len() == 2);
-        if ok && field.len() < 5 {
-            field.push(ch);
-        }
-    }
-
-    pub fn pop_char(&mut self) {
-        match self.focused {
-            Some(ScheduleField::Start) => {
-                self.start.pop();
-            }
-            Some(ScheduleField::End) => {
-                self.end.pop();
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Sidebar schedule block: On/Off switch, the two time fields (click a
 /// field, type "HH:MM", press Enter) and one status sentence.
 pub fn render_schedule_panel(
     client: &Aria2Client,
-    sched: &ScheduleUiState,
+    start_state: &Entity<InputState>,
+    end_state: &Entity<InputState>,
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     let active = client.schedule();
@@ -64,7 +21,7 @@ pub fn render_schedule_panel(
     let (w_start, w_end) = active
         .as_ref()
         .map(|s| (s.start.clone(), s.end.clone()))
-        .unwrap_or_else(|| (sched.start.clone(), sched.end.clone()));
+        .unwrap_or_default();
     let status = if enabled {
         format!("Downloads run only between {w_start} and {w_end}")
     } else {
@@ -98,8 +55,8 @@ pub fn render_schedule_panel(
                 }
                 None => Some(ScheduleWindow {
                     enabled: true,
-                    start: this.sched_state.start.clone(),
-                    end: this.sched_state.end.clone(),
+                    start: this.start_state.read(cx).value().trim().to_string(),
+                    end: this.end_state.read(cx).value().trim().to_string(),
                 }),
             };
             this.client.set_schedule(next);
@@ -107,12 +64,7 @@ pub fn render_schedule_panel(
         }))
         .child(knob);
 
-    let field = |label: &'static str,
-                 value: &str,
-                 field: ScheduleField,
-                 focused: Option<ScheduleField>,
-                 cx: &mut Context<MainWindow>| {
-        let is_focused = focused == Some(field);
+    let field = |label: &'static str, state: &Entity<InputState>| {
         let id = SharedString::from(format!("sched-{}", label.to_lowercase()));
         div()
             .flex_1()
@@ -129,34 +81,18 @@ pub fn render_schedule_panel(
                     .px_2()
                     .flex()
                     .items_center()
+                    .overflow_hidden()
                     .bg(rgb(SURFACE))
                     .border_1()
-                    .border_color(rgb(if is_focused { ACCENT } else { BORDER }))
+                    .border_color(rgb(BORDER))
                     .rounded_lg()
-                    .cursor_pointer()
                     .text_xs()
-                    .text_color(rgb(if value.is_empty() { SUBTEXT } else { TEXT }))
-                    .on_click(cx.listener(move |this, _e, window, cx| {
-                        this.sched_state.focused = Some(field);
-                        window.focus(&this.focus_handle(cx));
-                        cx.notify();
-                    }))
-                    .child(SharedString::from(if value.is_empty() {
-                        "HH:MM".to_string()
-                    } else {
-                        value.to_string()
-                    })),
+                    .child(Input::new(state).appearance(false).bordered(false)),
             )
     };
 
-    let start_field = field(
-        "Start",
-        &sched.start,
-        ScheduleField::Start,
-        sched.focused,
-        cx,
-    );
-    let end_field = field("End", &sched.end, ScheduleField::End, sched.focused, cx);
+    let start_field = field("Start", start_state);
+    let end_field = field("End", end_state);
 
     div()
         .flex()

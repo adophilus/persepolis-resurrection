@@ -68,9 +68,30 @@ fn main() {
     // executor for UI tasks; the tokio runtime lives beside it on separate
     // threads.
     Application::new().run(move |cx| {
+        gpui_component::init(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+        apply_palette(cx);
         open_main_window(client, cx);
         cx.activate(true);
     });
+}
+
+/// Force our dark palette onto gpui-component's theme so inputs match the app.
+fn apply_palette(cx: &mut gpui::App) {
+    use gpui::{rgb, Hsla};
+    let c = |v: u32| -> Hsla { rgb(v).into() };
+    let t = gpui_component::Theme::global_mut(cx);
+    t.background = c(0x191714);
+    t.foreground = c(0xE8E0D0);
+    t.border = c(0x33302A);
+    t.input = c(0x33302A);
+    t.primary = c(0xE8813A);
+    t.primary_foreground = c(0x121110);
+    t.caret = c(0xE8813A);
+    t.muted = c(0x221F1B);
+    t.secondary = c(0x221F1B);
+    t.selection = c(0x3A2A1D);
+    t.popover = c(0x221F1B);
 }
 
 /// Returns the path aria2 should use for its session save/restore file.
